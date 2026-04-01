@@ -1,0 +1,15 @@
+# Core Reinforcement Learning & Deep Learning
+torch>=2.0.0
+numpy>=1.24.0
+
+# SUMO Simulation Interface
+traci>=1.18.0
+sumolib>=1.18.0
+
+# Data Manipulation & Logging
+pandas>=2.0.0
+
+# Visualization & Experiment Tracking
+matplotlib>=3.7.0
+seaborn>=0.12.0
+tensorboard>=2.13.0
