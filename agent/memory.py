@@ -131,10 +131,8 @@ class ReplayBuffer:
     def is_ready(self, batch_size: int = DEFAULT_BATCH_SIZE) -> bool:
         """
         Kiểm tra buffer đã đủ dữ liệu để bắt đầu training chưa.
-
         Args:
             batch_size: Số transition tối thiểu cần có.
-
         Returns:
             True nếu len(buffer) >= batch_size.
         """

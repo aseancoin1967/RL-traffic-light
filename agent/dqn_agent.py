@@ -24,17 +24,16 @@ from torch.utils.tensorboard import SummaryWriter
 
 from agent.network import QNetwork, DuelingQNetwork
 from agent.memory import ReplayBuffer, DEFAULT_BATCH_SIZE
-#seed
-random.seed(42)
+
 
 # --- Hyperparameters mặc định ---
-LEARNING_RATE: float  = 1e-4      # Tốc độ học của optimizer Adam
-GAMMA: float          = 0.99      # Hệ số chiết khấu phần thưởng tương lai
-EPSILON_START: float  = 1.0       # Xác suất khám phá ban đầu (100%)
-EPSILON_END: float    = 0.01      # Xác suất khám phá tối thiểu (1%)
-EPSILON_DECAY: float  = 0.995     # Hệ số giảm epsilon mỗi episode
-TARGET_UPDATE_FREQ: int = 10      # Cập nhật target network mỗi N episode
-MEMORY_CAPACITY: int  = 50_000    # Dung lượng Replay Buffer
+LEARNING_RATE: float    = 1e-4      # Tốc độ học của optimizer Adam
+GAMMA: float            = 0.99      # Hệ số chiết khấu phần thưởng tương lai
+EPSILON_START: float    = 1.0       # Xác suất khám phá ban đầu (100%)
+EPSILON_END: float      = 0.01      # Xác suất khám phá tối thiểu (1%)
+EPSILON_DECAY: float    = 0.995     # Hệ số giảm epsilon mỗi episode
+TARGET_UPDATE_FREQ: int = 10        # Cập nhật target network mỗi N episode
+MEMORY_CAPACITY: int    = 50_000    # Dung lượng Replay Buffer
 
 
 # --- Class ---
@@ -52,9 +51,9 @@ class DQNAgent:
         agent = DQNAgent(state_dim=8, num_actions=4)
 
         # Trong mỗi step của episode:
-        action = agent.choose_action(state)
-        agent.memory.add(state, action, reward, next_state, done)
-        agent.learn()
+        action = agent.select_action(state)
+        agent.store(state, action, reward, next_state, done)
+        metrics = agent.learn()   # → dict {"loss":..., "q_mean":...} hoặc None
 
         # Cuối mỗi episode:
         agent.decay_epsilon()
@@ -75,6 +74,7 @@ class DQNAgent:
         memory_capacity: int      = MEMORY_CAPACITY,
         target_update_freq: int   = TARGET_UPDATE_FREQ,
         use_dueling: bool         = False,
+        seed: int                 = 42,
         log_dir: str              = "runs/dqn_traffic",
     ) -> None:
         """
@@ -93,15 +93,23 @@ class DQNAgent:
             memory_capacity:    Dung lượng Replay Buffer.
             target_update_freq: Cập nhật target network mỗi N episode.
             use_dueling:        True → dùng DuelingQNetwork thay QNetwork.
+            seed:               Random seed để tái lập kết quả (mặc định 42).
             log_dir:            Thư mục lưu log TensorBoard.
         """
-        self.state_dim    = state_dim
-        self.num_actions  = num_actions
-        self.gamma        = gamma
-        self.epsilon      = epsilon_start
-        self.epsilon_end  = epsilon_end
-        self.epsilon_decay = epsilon_decay
-        self.batch_size   = batch_size
+        # --- Set seed để tái lập kết quả ---
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed(seed)
+
+        self.state_dim          = state_dim
+        self.num_actions        = num_actions
+        self.gamma              = gamma
+        self.epsilon            = epsilon_start
+        self.epsilon_end        = epsilon_end
+        self.epsilon_decay      = epsilon_decay
+        self.batch_size         = batch_size
         self.target_update_freq = target_update_freq
 
         # Tự động chọn GPU nếu có, fallback CPU
@@ -109,7 +117,7 @@ class DQNAgent:
 
         # Khởi tạo Q-Network và Target Network (cùng kiến trúc)
         NetworkClass = DuelingQNetwork if use_dueling else QNetwork
-        self.q_network = NetworkClass(state_dim, num_actions, hidden_dim).to(self.device)
+        self.q_network      = NetworkClass(state_dim, num_actions, hidden_dim).to(self.device)
         self.target_network = NetworkClass(state_dim, num_actions, hidden_dim).to(self.device)
 
         # Đồng bộ target_network với q_network ngay từ đầu
@@ -129,41 +137,71 @@ class DQNAgent:
 
         print(
             f"[DQNAgent] Khởi tạo thành công | device={self.device} | "
-            f"network={'Dueling' if use_dueling else 'Standard'} DQN"
+            f"network={'Dueling' if use_dueling else 'Standard'} DQN | seed={seed}"
         )
 
     # ---------------------------------------------------------------
     # ACTION SELECTION
     # ---------------------------------------------------------------
 
-    def choose_action(self, state: np.ndarray) -> int:
+    def select_action(self, state: np.ndarray, evaluate: bool = False) -> int:
         """
-        Chọn action theo chiến lược Epsilon-Greedy.
-
-        - Với xác suất ε: chọn action ngẫu nhiên (exploration).
-        - Với xác suất (1-ε): chọn action có Q-value cao nhất (exploitation).
+        Chọn action theo chiến lược Epsilon-Greedy (hoặc Greedy khi evaluate).
 
         Args:
-            state: Observation hiện tại từ môi trường, shape (state_dim,).
+            state:    Observation hiện tại từ môi trường, shape (state_dim,).
+            evaluate: False (mặc định) → epsilon-greedy (dùng khi training).
+                      True             → greedy thuần (dùng khi đánh giá/demo).
 
         Returns:
-            action: Index của pha đèn giao thông được chọn.
+            action: Index của pha đèn giao thông được chọn [0, num_actions-1].
         """
-        if random.random() < self.epsilon:
-            # Exploration: chọn ngẫu nhiên
-            return random.randint(0, self.num_actions - 1)
+        # Evaluate mode: luôn chọn action tốt nhất, không exploration
+        if evaluate or random.random() >= self.epsilon:
+            state_tensor = (
+                torch.tensor(state, dtype=torch.float32)
+                .unsqueeze(0)
+                .to(self.device)
+            )
+            with torch.no_grad():  # Không cần gradient khi inference
+                q_values = self.q_network(state_tensor)
+            return int(q_values.argmax(dim=1).item())
 
-        # Exploitation: chọn action có Q-value cao nhất
-        state_tensor = torch.tensor(state, dtype=torch.float32).unsqueeze(0).to(self.device)
-        with torch.no_grad():  # Không cần tính gradient khi inference
-            q_values = self.q_network(state_tensor)
-        return int(q_values.argmax(dim=1).item())
+        # Training mode + exploration: chọn ngẫu nhiên
+        return random.randint(0, self.num_actions - 1)
+
+    # ---------------------------------------------------------------
+    # STORE TRANSITION
+    # ---------------------------------------------------------------
+
+    def store(
+        self,
+        state: np.ndarray,
+        action: int,
+        reward: float,
+        next_state: np.ndarray,
+        done: bool,
+    ) -> None:
+        """
+        Lưu một transition vào Replay Buffer.
+
+        Wrapper của memory.add() — dùng API này thay vì gọi memory.add() trực tiếp
+        để đảm bảo interface thống nhất với Env/Trainer.
+
+        Args:
+            state:      Trạng thái hiện tại (observation từ TraCI).
+            action:     Action đã thực hiện (index pha đèn).
+            reward:     Phần thưởng nhận được (âm tổng thời gian chờ).
+            next_state: Trạng thái tiếp theo.
+            done:       True nếu episode kết thúc.
+        """
+        self.memory.add(state, action, reward, next_state, done)
 
     # ---------------------------------------------------------------
     # LEARNING (BELLMAN UPDATE)
     # ---------------------------------------------------------------
 
-    def learn(self) -> Optional[float]:
+    def learn(self) -> Optional[dict]:
         """
         Sample một batch từ ReplayBuffer và cập nhật Q-network.
 
@@ -172,11 +210,11 @@ class DQNAgent:
             2. Tính target: y = r + γ * max_a'[Q_target(s', a')] * (1 - done)
             3. Tính loss:   L = MSE(Q(s, a), y)
             4. Backprop + clip gradient + update weights.
-            5. Log loss vào TensorBoard.
+            5. Log metrics vào TensorBoard.
 
         Returns:
-            loss_value: Giá trị loss của batch này (float), hoặc None
-                        nếu buffer chưa đủ dữ liệu.
+            dict với các metrics: {"loss": float, "q_mean": float, "grad_norm": float}
+            hoặc None nếu buffer chưa đủ dữ liệu (< batch_size).
         """
         # Chưa đủ data để train
         if not self.memory.is_ready(self.batch_size):
@@ -185,7 +223,6 @@ class DQNAgent:
         # --- Lấy batch từ Replay Buffer ---
         states, actions, rewards, next_states, dones = self.memory.sample(self.batch_size)
 
-        # Chuyển tất cả tensor sang đúng device
         states      = states.to(self.device)
         actions     = actions.to(self.device)
         rewards     = rewards.to(self.device)
@@ -193,13 +230,13 @@ class DQNAgent:
         dones       = dones.to(self.device)
 
         # --- Tính Q-values hiện tại: Q(s, a) ---
-        # q_network trả về Q-values cho tất cả actions, gather lấy giá trị tại action đã chọn
-        q_current = self.q_network(states).gather(1, actions.unsqueeze(1)).squeeze(1)
+        q_all     = self.q_network(states)
+        q_current = q_all.gather(1, actions.unsqueeze(1)).squeeze(1)
+        q_mean    = q_all.mean().item()  # Trung bình Q-value của toàn batch
 
         # --- Tính Bellman target: y = r + γ * max Q_target(s', a') * (1 - done) ---
-        with torch.no_grad():  # Target không cần gradient
-            q_next = self.target_network(next_states).max(dim=1).values
-            # Khi done=1 (episode kết thúc), không có phần thưởng tương lai
+        with torch.no_grad():
+            q_next   = self.target_network(next_states).max(dim=1).values
             q_target = rewards + self.gamma * q_next * (1.0 - dones)
 
         # --- Tính loss và cập nhật ---
@@ -208,16 +245,22 @@ class DQNAgent:
         self.optimizer.zero_grad()
         loss.backward()
 
-        # Gradient clipping — tránh exploding gradient (bẫy thường gặp với DQN)
-        nn.utils.clip_grad_norm_(self.q_network.parameters(), max_norm=10.0)
+        # Gradient clipping — tránh exploding gradient
+        grad_norm = nn.utils.clip_grad_norm_(self.q_network.parameters(), max_norm=10.0)
 
         self.optimizer.step()
 
         # --- Ghi log TensorBoard ---
         self.learn_step += 1
-        self.writer.add_scalar("Train/Loss", loss.item(), self.learn_step)
+        self.writer.add_scalar("Train/Loss",     loss.item(), self.learn_step)
+        self.writer.add_scalar("Train/Q_mean",   q_mean,      self.learn_step)
+        self.writer.add_scalar("Train/GradNorm", grad_norm,   self.learn_step)
 
-        return loss.item()
+        return {
+            "loss":      loss.item(),
+            "q_mean":    q_mean,
+            "grad_norm": float(grad_norm),
+        }
 
     # ---------------------------------------------------------------
     # EPSILON & TARGET NETWORK
@@ -275,62 +318,62 @@ class DQNAgent:
         """
         os.makedirs(os.path.dirname(path), exist_ok=True)
         torch.save(self.q_network.state_dict(), path)
-        print(f"[DQNAgent] Đã lưu model → {path}")
+        print(f"[DQNAgent] Da luu model -> {path}")
 
-    def load(self, path: str) -> None:
+    def load(self, path: str, map_location: Optional[str] = None) -> None:
         """
         Load trọng số vào q_network từ file .pth.
 
         Args:
-            path: Đường dẫn file đã lưu.
+            path:         Đường dẫn file đã lưu.
+            map_location: Device đích khi load (ví dụ: 'cpu', 'cuda:0').
+                          None → tự động dùng self.device.
         """
-        state_dict = torch.load(path, map_location=self.device)
+        device = map_location if map_location else self.device
+        state_dict = torch.load(path, map_location=device)
         self.q_network.load_state_dict(state_dict)
         self._sync_target_network()
-        print(f"[DQNAgent] Đã load model ← {path}")
+        print(f"[DQNAgent] Da load model <- {path}")
 
 
 # --- Main: test nhanh module (không cần SUMO) ---
 if __name__ == "__main__":
-    import numpy as np
-
-    STATE_DIM   = 8    # 4 lane queue + 4 lane waiting time
-    NUM_ACTIONS = 4    # 4 pha đèn giao thông
-    NUM_EPISODES = 5
-    STEPS_PER_EPISODE = 50
+    STATE_DIM        = 8    # 4 lane queue + 4 lane waiting time
+    NUM_ACTIONS      = 4    # 4 pha đèn giao thông
+    NUM_EPISODES     = 5
+    STEPS_PER_EP     = 50
 
     agent = DQNAgent(
         state_dim=STATE_DIM,
         num_actions=NUM_ACTIONS,
         log_dir="runs/test_run",
+        seed=42,
     )
 
     print(f"\nBat dau gia lap {NUM_EPISODES} episode...\n")
 
     for episode in range(NUM_EPISODES):
-        state = np.random.rand(STATE_DIM).astype(np.float32)
+        state        = np.random.rand(STATE_DIM).astype(np.float32)
         total_reward = 0.0
-        losses = []
+        losses       = []
 
-        for step in range(STEPS_PER_EPISODE):
-            # Agent chọn action
-            action = agent.choose_action(state)
-
-            # Môi trường giả lập trả về kết quả
+        for step in range(STEPS_PER_EP):
+            # Dùng API mới: select_action + store
+            action     = agent.select_action(state)
             next_state = np.random.rand(STATE_DIM).astype(np.float32)
             reward     = -float(np.random.uniform(0, 10))
-            done       = step == STEPS_PER_EPISODE - 1
+            done       = step == STEPS_PER_EP - 1
 
-            # Lưu transition và học
-            agent.memory.add(state, action, reward, next_state, done)
-            loss = agent.learn()
-            if loss is not None:
-                losses.append(loss)
+            agent.store(state, action, reward, next_state, done)
+
+            # learn() trả dict hoặc None
+            metrics = agent.learn()
+            if metrics is not None:
+                losses.append(metrics["loss"])
 
             total_reward += reward
             state = next_state
 
-        # Cuối episode: decay epsilon + đồng bộ target network
         agent.decay_epsilon()
         agent.update_target_network_if_needed(episode)
         agent.log_episode(episode, total_reward, abs(total_reward))
