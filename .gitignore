@@ -2,6 +2,10 @@ __pycache__/
 *.pyc
 .env
 .venv/
-sumo/
+venv/
 mem3.md
 overview.md
+# Outputs (generated during training)
+outputs/logs/
+outputs/models/
+outputs/plots/
