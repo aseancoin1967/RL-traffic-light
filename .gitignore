@@ -1,4 +1,7 @@
 __pycache__/
 *.pyc
 .env
-venv/
+.venv/
+sumo/
+mem3.md
+overview.md
