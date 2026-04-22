@@ -9,3 +9,6 @@ overview.md
 outputs/logs/
 outputs/models/
 outputs/plots/
+sumo/
+train.py/
+agent/

@@ -1,76 +1,101 @@
 """
-Cấu hình tập trung cho toàn bộ dự án BTL_AIT2004_2.
-Mọi tham số (đường dẫn file SUMO, tham số Agent, training) đều nằm ở đây.
+Module: config.py
+Mô tả: Các hằng số và helper dùng chung cho train.py và evaluate.py.
 """
 
+# --- Imports ---
 import os
+from typing import Protocol, Tuple
+import numpy as np
 
-# ──────────────────────────────────────────────
-# Đường dẫn thư mục gốc dự án
-# ──────────────────────────────────────────────
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# ──────────────────────────────────────────────
-# Cấu hình đường dẫn outputs
-# ──────────────────────────────────────────────
-OUTPUT_DIR  = os.path.join(BASE_DIR, 'outputs')
-LOG_DIR     = os.path.join(OUTPUT_DIR, 'logs')
-MODEL_DIR   = os.path.join(OUTPUT_DIR, 'models')
-PLOT_DIR    = os.path.join(OUTPUT_DIR, 'plots')
+# ---------------------------------------------------------------
+# Hyperparameters Training
+# ---------------------------------------------------------------
+NUM_EPISODES: int    = 200
+MAX_STEPS: int       = 3600
+SAVE_EVERY: int      = 20
+PRINT_EVERY: int     = 10
+MODEL_SAVE_DIR: str  = "outputs/models"
+LOG_DIR: str         = "runs/dqn_traffic"
 
-# Tạo các thư mục nếu chưa tồn tại
-for _dir in [OUTPUT_DIR, LOG_DIR, MODEL_DIR, PLOT_DIR]:
-    os.makedirs(_dir, exist_ok=True)
+# Tham số DQN — phải khớp với output của traffic_env.py (Member 3)
+STATE_DIM: int       = 8      # 4 lane queue + 4 lane waiting time
+NUM_ACTIONS: int     = 4      # Số pha đèn giao thông
+USE_DUELING: bool    = False  # True để thử DuelingQNetwork
 
-# ──────────────────────────────────────────────
-# Cấu hình môi trường SUMO
-# ──────────────────────────────────────────────
-SUMO_CONFIG = {
-    'gui_cfg':          os.path.join(BASE_DIR, 'sumo', 'config_med.sumocfg'),
-    'cli_cfg':          os.path.join(BASE_DIR, 'sumo', 'config_med.sumocfg'),
-    'max_steps':        3600,       # Tổng số simulation-step tối đa (= thời gian mô phỏng 3600s)
-    'yellow_duration':  3,          # Số bước đèn vàng khi chuyển pha
-    'green_duration':   10,         # Số bước đèn xanh mỗi lần agent ra quyết định
-}
 
-# Hằng số môi trường SUMO (từ README.md — Handover cho Member 3)
-TLS_ID    = 'J_center'
-IN_LANES  = ['north_in_0', 'east_in_0', 'south_in_0', 'west_in_0']
-IN_EDGES  = ['north_in', 'south_in', 'east_in', 'west_in']
-NUM_LANES = 3   # Mỗi edge có 3 làn
+# ---------------------------------------------------------------
+# Environment Protocol
+# ---------------------------------------------------------------
 
-# ──────────────────────────────────────────────
-# Cấu hình DQN Agent (Interface cho Member 2)
-# ──────────────────────────────────────────────
-AGENT_CONFIG = {
-    'state_dim':        24,         # 4 edges × 3 lanes × 2 features (queue + wait)
-    'action_dim':       2,          # 2 pha chính: 0-NS_green, 1-EW_green
-    'learning_rate':    1e-4,
-    'batch_size':       64,
-    'gamma':            0.99,
-    'epsilon_start':    1.0,
-    'epsilon_min':      0.01,
-    'epsilon_decay':    0.995,
-    'memory_size':      10000,
-    'target_update':    10,         # Cập nhật target network mỗi N episodes
-}
+class EnvProtocol(Protocol):
+    """Interface chuẩn mà TrafficEnv (Member 3) phải implement."""
 
-# ──────────────────────────────────────────────
-# Cấu hình Training
-# ──────────────────────────────────────────────
-TRAIN_CONFIG = {
-    'num_episodes':     50,         # Số episode training
-    'save_interval':    10,         # Lưu checkpoint mỗi N episodes
-    'log_file':         os.path.join(LOG_DIR, 'training_log.csv'),
-    'baseline_log':     os.path.join(LOG_DIR, 'baseline_log.csv'),
-    'best_model_path':  os.path.join(MODEL_DIR, 'dqn_best.pth'),
-}
+    def reset(self) -> np.ndarray:
+        """Khởi động SUMO, reset. Trả về state ban đầu."""
+        ...
 
-# ──────────────────────────────────────────────
-# Kịch bản lưu lượng (chỉnh vehsPerHour trong routes.rou.xml)
-# ──────────────────────────────────────────────
-ROUTE_SCENARIOS = {
-    'low':  60,     # xe/giờ mỗi hướng
-    'med':  150,    # xe/giờ mỗi hướng (mặc định)
-    'high': 450,    # xe/giờ mỗi hướng
-}
+    def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
+        """
+        Thực hiện action, chạy mô phỏng 1 bước.
+
+        Returns:
+            next_state, reward, done
+        """
+        ...
+
+    def close(self) -> None:
+        """Đóng kết nối SUMO."""
+        ...
+
+
+# ---------------------------------------------------------------
+# Dummy Environment (test khi chưa có SUMO)
+# ---------------------------------------------------------------
+
+class DummyEnv:
+    """
+    Môi trường giả lập để test khi chưa có SUMO + traffic_env.py.
+    Xoá/thay thế bằng TrafficEnv khi Member 3 hoàn thành.
+    """
+
+    def __init__(self, state_dim: int = STATE_DIM, num_actions: int = NUM_ACTIONS) -> None:
+        self.state_dim   = state_dim
+        self.num_actions = num_actions
+        self._step_count = 0
+
+    def reset(self) -> np.ndarray:
+        self._step_count = 0
+        return np.random.rand(self.state_dim).astype(np.float32)
+
+    def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
+        self._step_count += 1
+        next_state = np.random.rand(self.state_dim).astype(np.float32)
+        reward     = -float(np.random.uniform(0, 10))
+        done       = self._step_count >= MAX_STEPS
+        return next_state, reward, done
+
+    def close(self) -> None:
+        pass
+
+
+# ---------------------------------------------------------------
+# load_env helper
+# ---------------------------------------------------------------
+
+def load_env(use_sumo: bool = False) -> EnvProtocol:
+    """
+    Tải môi trường phù hợp.
+
+    Args:
+        use_sumo: True → TrafficEnv thật (cần SUMO + env/traffic_env.py).
+                  False → DummyEnv để test (mặc định).
+    """
+    if use_sumo:
+        from env.traffic_env import TrafficEnv  # type: ignore
+        print("[Config] Dung TrafficEnv (SUMO thuc)")
+        return TrafficEnv()
+    else:
+        print("[Config] Dung DummyEnv (khong can SUMO)")
+        return DummyEnv()

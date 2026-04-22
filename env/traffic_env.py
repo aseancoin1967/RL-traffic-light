@@ -10,7 +10,7 @@ Owner: Member 3
 import os
 import sys
 import numpy as np
-from typing import Tuple, Dict, Any
+from typing import Tuple
 
 # Thêm SUMO_HOME vào path để import traci
 if 'SUMO_HOME' in os.environ:
@@ -26,67 +26,81 @@ import traci
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from env.reward import calculate_reward
 
+# === COPY VÀO traffic_env.py ===
+SUMOCFG      = "sumo/config.sumocfg"
 
-# --- Constants ---
-# Pha đèn xanh (20 ký tự — 5 connections/hướng × 4 hướng)
-GREEN_PHASES = [
-    'gGGGggrrrrgGGGggrrrr',   # 0: Bắc-Nam Xanh
-    'grrrrgGGGggrrrrgGGGg',   # 1: Đông-Tây Xanh
-]
+TLS_ID       = "J_center"
 
-# Pha đèn vàng tương ứng
-YELLOW_PHASES = [
-    'gyyyygrrrrgyyyygrrrr',   # Bắc-Nam Vàng
-    'grrrrgyyyygrrrrgyyyy',   # Đông-Tây Vàng
-]
+# Các làn vào ngã tư (theo thứ tự incLanes trong map.net.xml)
+IN_LANES     = ["north_in_0", "east_in_0", "south_in_0", "west_in_0"]
 
+# Ánh xạ phase index → ý nghĩa (programID="baseline" trong additional.add.xml)
+PHASES = {
+    0: "NS_green",   # Bắc-Nam xanh, Đông-Tây đỏ  (93s)
+    1: "NS_yellow",  # Bắc-Nam vàng               (12s)
+    2: "EW_green",   # Đông-Tây xanh, Bắc-Nam đỏ  (93s)
+    3: "EW_yellow",  # Đông-Tây vàng              (12s)
+}
+
+# Kịch bản lưu lượng (chỉnh vehsPerHour trong routes.rou.xml)
+ROUTE_SCENARIOS = {
+    "low":  60,   # xe/giờ mỗi hướng
+    "med":  150,  # xe/giờ mỗi hướng (mặc định)
+    "high": 450,  # xe/giờ mỗi hướng
+}
+# ==================================
 
 class TrafficEnv:
     """
     Wrapper Gym-like cho môi trường giao thông SUMO giao tiếp qua TraCI.
 
-    API Interface:
-        reset()      → state (np.array)
-        step(action) → (next_state, reward, done, info)
+    API Interface (EnvProtocol):
+        reset()      → state (np.ndarray)
+        step(action) → (next_state, reward, done)
         close()      → None
     """
 
-    def __init__(self, config: dict, use_gui: bool = False):
+    def __init__(self, use_gui: bool = False, max_steps: int = 3600):
         """
         Khởi tạo môi trường.
-
+        
         Tham số:
-            config (dict): Dictionary cấu hình từ config.py (SUMO_CONFIG).
             use_gui (bool): True để mở SUMO GUI, False chạy CLI (nhanh hơn).
+            max_steps (int): Số bước tối đa cho mỗi episode.
         """
-        self.config = config
         self.use_gui = use_gui
-        self.max_steps = config['max_steps']
+        self.max_steps = max_steps
 
-        # Chọn binary và file cấu hình phù hợp
+        # Chọn binary
         sumo_binary = "sumo-gui" if self.use_gui else "sumo"
-        sumo_cfg = config['gui_cfg'] if self.use_gui else config['cli_cfg']
-        self.sumo_cmd = [sumo_binary, "-c", sumo_cfg]
+        
+        # Thêm flag --no-step-log --no-warnings để tăng tốc độ log
+        self.sumo_cmd = [
+            sumo_binary, 
+            "-c", SUMOCFG, 
+            "--no-step-log", "true", 
+            "--no-warnings", "true",
+            "--waiting-time-memory", "1000" # Quan trọng cho getWaitingTime()
+        ]
 
         # Hằng số từ SUMO network
-        self.tls_id = 'J_center'
-        self.in_edges = ['north_in', 'south_in', 'east_in', 'west_in']
-        self.num_lanes = 3
+        self.tls_id = TLS_ID
+        self.in_lanes = IN_LANES
 
         # Trạng thái nội bộ
         self.step_cnt = 0
         self.current_phase_idx = 0
 
-        # Tính state_dim và action_dim
-        self.state_dim = len(self.in_edges) * self.num_lanes * 2  # queue + wait per lane
-        self.action_dim = len(GREEN_PHASES)
+        # Tính state_dim và action_dim theo config.py
+        self.state_dim = 8  # 4 queue + 4 waiting time
+        self.action_dim = 4 # Số pha đèn giao thông
 
     def reset(self) -> np.ndarray:
         """
         Khởi động lại SUMO, trả về trạng thái ban đầu.
 
         Returns:
-            state (np.ndarray): Vector trạng thái ban đầu (24 phần tử).
+            state (np.ndarray): Vector trạng thái ban đầu (8 phần tử).
         """
         # Đóng kết nối cũ nếu còn
         if traci.isLoaded():
@@ -96,112 +110,64 @@ class TrafficEnv:
         self.step_cnt = 0
         self.current_phase_idx = 0
 
-        # Ép đèn giao thông tuân theo điều khiển từ script
-        traci.trafficlight.setRedYellowGreenState(
-            self.tls_id, GREEN_PHASES[self.current_phase_idx]
-        )
+        # Ép đèn giao thông tuân theo pha ban đầu
+        traci.trafficlight.setPhase(self.tls_id, self.current_phase_idx)
 
         return self._get_state()
 
-    def step(self, action: int) -> Tuple[np.ndarray, float, bool, Dict[str, Any]]:
+    def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
         """
-        Thực thi hành động và chạy qua N bước mô phỏng.
+        Thực thi hành động và chạy 1 bước mô phỏng.
 
         Tham số:
-            action (int): 0 (Bắc-Nam Xanh) hoặc 1 (Đông-Tây Xanh).
+            action (int): Index của pha đèn (0, 1, 2, hoặc 3).
 
         Returns:
-            next_state (np.ndarray): Trạng thái mới.
+            next_state (np.ndarray): Trạng thái mới (8 phần tử).
             reward (float): Phần thưởng (càng âm = càng ùn tắc).
-            done (bool): True nếu simulation kết thúc.
-            info (dict): Thông tin bổ sung (metrics).
+            done (bool): True nếu simulation kết thúc (đạt max_steps).
         """
-        # Nếu agent muốn chuyển pha đèn → chạy pha VÀNG trước
-        if action != self.current_phase_idx:
-            traci.trafficlight.setRedYellowGreenState(
-                self.tls_id, YELLOW_PHASES[self.current_phase_idx]
-            )
-            for _ in range(self.config.get('yellow_duration', 3)):
-                traci.simulationStep()
-                self.step_cnt += 1
+        self.current_phase_idx = action
+        traci.trafficlight.setPhase(self.tls_id, self.current_phase_idx)
+        
+        # Chạy 1 bước mô phỏng (mặc định SUMO step là 1 giây)
+        traci.simulationStep()
+        self.step_cnt += 1
 
-            # Cập nhật pha hiện tại
-            self.current_phase_idx = action
-
-        # Chạy pha đèn XANH trong N bước mô phỏng
-        traci.trafficlight.setRedYellowGreenState(
-            self.tls_id, GREEN_PHASES[self.current_phase_idx]
-        )
-        for _ in range(self.config.get('green_duration', 10)):
-            traci.simulationStep()
-            self.step_cnt += 1
-
-        # Thu thập kết quả
+        # Thu thập trạng thái mới và tính reward
         next_state = self._get_state()
-        reward = calculate_reward(self.in_edges, self.num_lanes, alpha=0.5)
+        reward = calculate_reward(self.in_lanes, alpha=0.5)
+        
         done = self.step_cnt >= self.max_steps
 
-        # Tính metrics cho info dict
-        total_queue, total_wait = self._get_metrics()
-        num_total_lanes = len(self.in_edges) * self.num_lanes
-        avg_waiting_time = total_wait / max(num_total_lanes, 1)
-
-        info = {
-            'total_queue':          total_queue,
-            'total_wait':           total_wait,
-            'avg_waiting_time':     avg_waiting_time,
-            'step_count':           self.step_cnt,
-            'current_phase':        self.current_phase_idx,
-        }
-
-        return next_state, reward, done, info
+        return next_state, float(reward), done
 
     def _get_state(self) -> np.ndarray:
         """
         Trích xuất trạng thái từ SUMO qua TraCI.
 
         Returns:
-            state_vector (np.ndarray): Mảng 1D gồm 24 phần tử
-                [queue_lane_0, ..., queue_lane_11, wait_lane_0, ..., wait_lane_11]
+            state_vector (np.ndarray): Mảng 1D gồm 8 phần tử
+                [queue_lane_0, ..., queue_lane_3, wait_lane_0, ..., wait_lane_3]
         """
         queue_lengths = []
         waiting_times = []
 
-        for edge_id in self.in_edges:
-            for lane_index in range(self.num_lanes):
-                lane_id = f"{edge_id}_{lane_index}"
-                # Số xe đang dừng (tốc độ < 0.1 m/s)
-                queue_lengths.append(
-                    traci.lane.getLastStepHaltingNumber(lane_id)
-                )
-                # Tổng thời gian chờ trên làn (giây)
-                waiting_times.append(
-                    traci.lane.getWaitingTime(lane_id)
-                )
+        for lane_id in self.in_lanes:
+            # Số xe đang dừng (tốc độ < 0.1 m/s)
+            queue_lengths.append(
+                traci.lane.getLastStepHaltingNumber(lane_id)
+            )
+            # Tổng thời gian chờ của các xe trên làn (giây)
+            waiting_times.append(
+                traci.lane.getWaitingTime(lane_id)
+            )
 
-        # Nối thành mảng 1D: 12 queue + 12 wait = 24 phần tử
+        # Nối thành mảng 1D: 4 queue + 4 wait = 8 phần tử
         state_vector = np.array(queue_lengths + waiting_times, dtype=np.float32)
         return state_vector
 
-    def _get_metrics(self) -> Tuple[float, float]:
-        """
-        Tính tổng queue length và waiting time trên toàn bộ ngã tư.
-
-        Returns:
-            (total_queue, total_wait): Tuple 2 giá trị float.
-        """
-        total_queue = 0.0
-        total_wait = 0.0
-
-        for edge_id in self.in_edges:
-            for lane_index in range(self.num_lanes):
-                lane_id = f"{edge_id}_{lane_index}"
-                total_queue += traci.lane.getLastStepHaltingNumber(lane_id)
-                total_wait += traci.lane.getWaitingTime(lane_id)
-
-        return total_queue, total_wait
-
-    def close(self):
+    def close(self) -> None:
         """Ngắt kết nối TraCI an toàn."""
         if traci.isLoaded():
             traci.close()
