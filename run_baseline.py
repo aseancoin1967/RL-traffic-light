@@ -2,8 +2,9 @@
 run_baseline.py — Chạy kịch bản Fixed-Time baseline và thu thập metrics.
 
 Chạy: python run_baseline.py
-      python run_baseline.py --gui      (mở SUMO GUI)
+      python run_baseline.py --gui          (mở SUMO GUI)
       python run_baseline.py --steps 7200
+      python run_baseline.py --scenario high
 
 Owner: Member 3
 """
@@ -16,7 +17,7 @@ import os
 # Đảm bảo import được từ thư mục root
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import SUMO_CONFIG, TRAIN_CONFIG
+from config import SUMO_CONFIG, TRAIN_CONFIG, DEFAULT_SCENARIO
 from env.traffic_env import TrafficEnv
 from trainer.trainer import Trainer
 
@@ -25,15 +26,18 @@ def main():
     """Entry point cho baseline fixed-time."""
 
     # --- Parse tham số dòng lệnh ---
-    parser = argparse.ArgumentParser(description='Chạy baseline Fixed-Time cho đèn giao thông')
+    parser = argparse.ArgumentParser(description='Chay baseline Fixed-Time cho den giao thong')
     parser.add_argument('--steps', type=int, default=None,
-                        help=f'Số simulation steps (mặc định: {SUMO_CONFIG["max_steps"]})')
+                        help=f'So simulation steps (mac dinh: {SUMO_CONFIG["max_steps"]})')
     parser.add_argument('--gui', action='store_true',
-                        help='Mở SUMO GUI (mặc định: CLI)')
+                        help='Mo SUMO GUI (mac dinh: CLI)')
+    parser.add_argument('--scenario', type=str, default=DEFAULT_SCENARIO,
+                        choices=['low', 'med', 'high'],
+                        help='Kich ban luu luong xe (mac dinh: med)')
     args = parser.parse_args()
 
     # --- Khởi tạo Environment ---
-    env = TrafficEnv(config=SUMO_CONFIG, use_gui=args.gui)
+    env = TrafficEnv(scenario=args.scenario, use_gui=args.gui)
 
     # --- Khởi tạo Trainer (không cần agent cho baseline) ---
     trainer = Trainer(env=env, agent=None, train_config=TRAIN_CONFIG)

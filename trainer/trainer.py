@@ -12,6 +12,7 @@ import sys
 import random
 import numpy as np
 from typing import Optional
+import time
 
 # Đảm bảo có thể import từ thư mục root
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -22,49 +23,7 @@ from utils.logger import CSVLogger
 from config import SUMO_CONFIG, TRAIN_CONFIG, AGENT_CONFIG
 
 
-class MockAgent:
-    """
-    Agent giả (random) dùng để test pipeline end-to-end.
-    Khi Member 2 hoàn thành DQNAgent, thay thế class này.
-
-    Interface chuẩn mà Member 2 cần triển khai:
-        - select_action(state) → int
-        - store_transition(state, action, reward, next_state, done)
-        - learn() → float (loss)
-        - save(path) / load(path)
-        - epsilon (property)
-    """
-
-    def __init__(self, state_dim: int, action_dim: int, **kwargs):
-        self.state_dim = state_dim
-        self.action_dim = action_dim
-        self.epsilon = kwargs.get('epsilon_start', 1.0)
-        self._epsilon_min = kwargs.get('epsilon_min', 0.01)
-        self._epsilon_decay = kwargs.get('epsilon_decay', 0.995)
-
-    def select_action(self, state: np.ndarray) -> int:
-        """Chọn action ngẫu nhiên (mock)."""
-        return random.randint(0, self.action_dim - 1)
-
-    def store_transition(self, state, action, reward, next_state, done):
-        """Lưu transition vào replay buffer (mock — không làm gì)."""
-        pass
-
-    def learn(self) -> float:
-        """Cập nhật trọng số mạng (mock — trả về loss giả)."""
-        return 0.0
-
-    def save(self, path: str):
-        """Lưu trọng số model (mock)."""
-        print(f"  [SAVE] MockAgent - Gia lap luu model tai: {path}")
-
-    def load(self, path: str):
-        """Tải trọng số model (mock)."""
-        print(f"  [LOAD] MockAgent - Gia lap tai model tu: {path}")
-
-    def decay_epsilon(self):
-        """Giảm epsilon sau mỗi episode."""
-        self.epsilon = max(self._epsilon_min, self.epsilon * self._epsilon_decay)
+# MockAgent đã được xóa. Lớp Trainer giờ yêu cầu truyền trực tiếp DQNAgent.
 
 
 class Trainer:
@@ -112,6 +71,8 @@ class Trainer:
         print(f"   Model dir : {os.path.dirname(best_model_path)}")
         print("=" * 60)
 
+        start_time = time.time()
+
         try:
             for episode in range(1, episodes + 1):
                 state = self.env.reset()
@@ -133,12 +94,18 @@ class Trainer:
                     info = self.env.last_info
 
                     # Lưu transition vào replay buffer
-                    self.agent.store_transition(state, action, reward, next_state, done)
+                    if hasattr(self.agent, 'store'):
+                        self.agent.store(state, action, reward, next_state, done)
+                    elif hasattr(self.agent, 'store_transition'):
+                        self.agent.store_transition(state, action, reward, next_state, done)
 
                     # Agent học (cập nhật trọng số)
-                    loss = self.agent.learn()
-                    if loss > 0:
-                        total_loss += loss
+                    metrics = self.agent.learn()
+                    if isinstance(metrics, dict) and "loss" in metrics:
+                        total_loss += metrics["loss"]
+                        loss_count += 1
+                    elif isinstance(metrics, (float, int)) and metrics > 0:
+                        total_loss += metrics
                         loss_count += 1
 
                     state = next_state
@@ -146,9 +113,17 @@ class Trainer:
                     step_in_episode += 1
                     last_avg_wait = info.get('avg_waiting_time', 0.0)
 
+                # Cập nhật target network
+                if hasattr(self.agent, 'update_target_network_if_needed'):
+                    self.agent.update_target_network_if_needed(episode)
+
                 # Giảm epsilon sau mỗi episode
                 if hasattr(self.agent, 'decay_epsilon'):
                     self.agent.decay_epsilon()
+                
+                # TensorBoard logging nội bộ của agent
+                if hasattr(self.agent, 'log_episode'):
+                    self.agent.log_episode(episode, total_reward, abs(total_reward))
 
                 avg_loss = total_loss / max(loss_count, 1)
 
@@ -175,12 +150,17 @@ class Trainer:
                     )
                     self.agent.save(ckpt_path)
 
+                # TensorBoard logging đã được agent.log_episode đảm nhận
+
+                # In console
+                elapsed = time.time() - start_time
                 print(
-                    f"  [OK] Episode {episode:>3}/{episodes} | "
+                    f"Ep {episode:>4}/{episodes} | "
                     f"Reward: {total_reward:>8.2f} | "
                     f"Avg Wait: {last_avg_wait:>6.2f}s | "
-                    f"eps: {self.agent.epsilon:.4f} | "
-                    f"Steps: {step_in_episode}"
+                    f"Eps: {self.agent.epsilon:.4f} | "
+                    f"Loss: {avg_loss:.5f} | "
+                    f"Time: {elapsed:.1f}s"
                 )
 
         except KeyboardInterrupt:
@@ -278,18 +258,43 @@ class Trainer:
         print("=" * 60)
 
 
-# --- Main (test nhanh) ---
-if __name__ == "__main__":
-    env = TrafficEnv(scenario='med', use_gui=False)
+# --- Argument Parser & Entry Point ---
+import argparse
+from config import (
+    load_env,
+    NUM_EPISODES,
+    MODEL_SAVE_DIR, LOG_DIR,
+    STATE_DIM, NUM_ACTIONS, USE_DUELING,
+)
+from agent.dqn_agent import DQNAgent
 
-    # Tạo MockAgent để test
-    agent = MockAgent(
-        state_dim=AGENT_CONFIG['state_dim'],
-        action_dim=AGENT_CONFIG['action_dim'],
-        **AGENT_CONFIG
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train DQN agent cho bai toan den giao thong")
+    parser.add_argument(
+        "--sumo",
+        action="store_true",
+        help="Chay voi SUMO thuc (mac dinh)",
+    )
+    return parser.parse_args()
+
+if __name__ == "__main__":
+    args = parse_args()
+    
+    os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
+
+    # 1. Khởi tạo môi trường
+    env = load_env(use_sumo=args.sumo)
+
+    # 2. Khởi tạo Agent
+    agent = DQNAgent(
+        state_dim=STATE_DIM,
+        num_actions=NUM_ACTIONS,
+        use_dueling=USE_DUELING,
+        log_dir=LOG_DIR,
     )
 
-    trainer = Trainer(env, agent)
+    # 3. Khởi tạo Động cơ Huấn luyện (Trainer)
+    trainer = Trainer(env=env, agent=agent)
 
-    # Test training 2 episodes
-    trainer.run_train(episodes=2)
+    # 4. Chạy vòng lặp
+    trainer.run_train(episodes=NUM_EPISODES)

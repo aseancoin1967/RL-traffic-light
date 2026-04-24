@@ -1,25 +1,36 @@
-import traci
+"""
+reward.py — Tính toán hàm Reward cho môi trường giao thông.
 
-def calculate_reward(in_lanes, alpha=0.5):
-    """
-    Tính toán hàm Reward dựa trên công thức từ doc mem3.md:
+Công thức reward (từ member3.md):
     Reward = -(sum(QueueLength) + alpha * sum(WaitingTime))
-    
-    Tham số:
-    - in_lanes (list): Danh sách các ID của làn đầu vào ngã tư.
-    - alpha (float): Trọng số phạt cho thời gian chờ.
+
+Owner: Member 3
+"""
+
+def calculate_reward(current_queue: float, current_wait: float, last_queue: float, alpha: float = 0.5) -> float:
     """
-    total_queue = 0
-    total_wait = 0
-    
-    for lane_id in in_lanes:
-        # getLastStepHaltingNumber đếm số xe đang dừng (< 0.1m/s)
-        total_queue += traci.lane.getLastStepHaltingNumber(lane_id)
-        
-        # getWaitingTime trả về tổng thời gian dừng của các xe trên làn (giây)
-        total_wait += traci.lane.getWaitingTime(lane_id)
-            
-    # Phần thưởng càng âm tức là ùn tắc càng nhiều
-    reward = -(total_queue + alpha * total_wait)
-    
+    Tính toán hàm Reward dựa trên queue length và waiting time.
+    Đã scale để tránh Q-value bùng nổ, và thêm bonus khi giảm queue.
+
+    Tham số:
+        current_queue (float): Tổng queue hiện tại.
+        current_wait (float): Tổng thời gian chờ hiện tại.
+        last_queue (float): Tổng queue ở step trước (để tính difference).
+        alpha (float): Trọng số phạt cho thời gian chờ.
+
+    Returns:
+        reward (float): Giá trị reward.
+    """
+    # Scale variables: chia queue cho 10, wait cho 100
+    scaled_queue = current_queue / 10.0
+    scaled_wait = current_wait / 100.0
+
+    # Base reward (âm)
+    base_reward = -(scaled_queue + alpha * scaled_wait)
+
+    # Bonus khi giảm queue (reward dương), penalty khi tăng queue (reward âm)
+    queue_diff = last_queue - current_queue
+    bonus = queue_diff * 0.5
+
+    reward = base_reward + bonus
     return reward

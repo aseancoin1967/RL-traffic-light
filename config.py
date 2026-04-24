@@ -107,7 +107,7 @@ class EnvProtocol(Protocol):
 
     def reset(self) -> np.ndarray:
         """Khởi động SUMO, reset. Trả về state ban đầu."""
-        ...
+        raise NotImplementedError
 
     def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
         """
@@ -116,11 +116,11 @@ class EnvProtocol(Protocol):
         Returns:
             next_state, reward, done
         """
-        ...
+        raise NotImplementedError
 
     def close(self) -> None:
         """Đóng kết nối SUMO."""
-        ...
+        raise NotImplementedError
 
 
 # ---------------------------------------------------------------
