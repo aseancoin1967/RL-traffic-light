@@ -1,4 +1,14 @@
 __pycache__/
 *.pyc
 .env
+.venv/
 venv/
+mem3.md
+overview.md
+# Outputs (generated during training)
+outputs/logs/
+outputs/models/
+outputs/plots/
+sumo/
+train.py/
+agent/
