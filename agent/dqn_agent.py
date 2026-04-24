@@ -111,6 +111,8 @@ class DQNAgent:
         self.epsilon_decay      = epsilon_decay
         self.batch_size         = batch_size
         self.target_update_freq = target_update_freq
+        # Cập nhật target network mỗi N bước learn() — tự động, không cần trainer gọi
+        self.target_update_steps = target_update_freq * 10  # ~mỗi 10 episode * max_steps
 
         # Tự động chọn GPU nếu có, fallback CPU
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -197,6 +199,20 @@ class DQNAgent:
         """
         self.memory.add(state, action, reward, next_state, done)
 
+    def store_transition(
+        self,
+        state: np.ndarray,
+        action: int,
+        reward: float,
+        next_state: np.ndarray,
+        done: bool,
+    ) -> None:
+        """
+        Alias của store() — dùng để tương thích với trainer.py (Member 3).
+        Gọi store_transition() hay store() đều cho kết quả như nhau.
+        """
+        self.memory.add(state, action, reward, next_state, done)
+
     # ---------------------------------------------------------------
     # LEARNING (BELLMAN UPDATE)
     # ---------------------------------------------------------------
@@ -255,6 +271,12 @@ class DQNAgent:
         self.writer.add_scalar("Train/Loss",     loss.item(), self.learn_step)
         self.writer.add_scalar("Train/Q_mean",   q_mean,      self.learn_step)
         self.writer.add_scalar("Train/GradNorm", grad_norm,   self.learn_step)
+
+        # --- Tự động cập nhật target network theo bước ---
+        # Hoạt động với mọi trainer mà không cần trainer gọi update_target_network_if_needed()
+        if self.learn_step % self.target_update_steps == 0:
+            self._sync_target_network()
+            self.writer.add_scalar("Train/TargetUpdate", 1, self.learn_step)
 
         return {
             "loss":      loss.item(),
