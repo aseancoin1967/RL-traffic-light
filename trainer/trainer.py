@@ -16,6 +16,7 @@ from typing import Optional
 # Đảm bảo có thể import từ thư mục root
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import traci
 from env.traffic_env import TrafficEnv
 from utils.logger import CSVLogger
 from config import SUMO_CONFIG, TRAIN_CONFIG, AGENT_CONFIG
@@ -125,8 +126,11 @@ class Trainer:
                     # Agent chọn action
                     action = self.agent.select_action(state)
 
-                    # Thực thi action trong environment
-                    next_state, reward, done, info = self.env.step(action)
+                    # Thực thi action trong environment (3 giá trị)
+                    next_state, reward, done = self.env.step(action)
+
+                    # Lấy thông tin bổ sung từ env
+                    info = self.env.last_info
 
                     # Lưu transition vào replay buffer
                     self.agent.store_transition(state, action, reward, next_state, done)
@@ -198,8 +202,6 @@ class Trainer:
         Tham số:
             max_steps (int, optional): Số step mô phỏng. Mặc định từ SUMO_CONFIG.
         """
-        import traci
-
         max_steps = max_steps or SUMO_CONFIG.get('max_steps', 3600)
         log_file = self.config.get('baseline_log')
 
@@ -212,11 +214,14 @@ class Trainer:
 
         try:
             # Khởi động SUMO — KHÔNG can thiệp đèn (để chương trình baseline tự chạy)
-            if traci.isLoaded():
-                traci.close()
+            try:
+                if traci.isLoaded():
+                    traci.close()
+            except traci.exceptions.FatalTraCIError:
+                pass
 
             sumo_binary = "sumo-gui" if self.env.use_gui else "sumo"
-            sumo_cfg = self.env.config['gui_cfg'] if self.env.use_gui else self.env.config['cli_cfg']
+            sumo_cfg = self.env.sumocfg
             traci.start([sumo_binary, "-c", sumo_cfg])
 
             total_wait_sum = 0.0
@@ -227,14 +232,12 @@ class Trainer:
             for step in range(1, max_steps + 1):
                 traci.simulationStep()
 
-                # Thu thập metrics
+                # Thu thập metrics từ tất cả các làn
                 step_queue = 0.0
                 step_wait = 0.0
-                for edge_id in self.env.in_edges:
-                    for lane_idx in range(self.env.num_lanes):
-                        lane_id = f"{edge_id}_{lane_idx}"
-                        step_queue += traci.lane.getLastStepHaltingNumber(lane_id)
-                        step_wait += traci.lane.getWaitingTime(lane_id)
+                for lane_id in self.env.in_lanes:
+                    step_queue += traci.lane.getLastStepHaltingNumber(lane_id)
+                    step_wait += traci.lane.getWaitingTime(lane_id)
 
                 total_queue_sum += step_queue
                 total_wait_sum += step_wait
@@ -242,7 +245,7 @@ class Trainer:
 
                 # Ghi log theo interval
                 if step % log_interval == 0:
-                    num_lanes = len(self.env.in_edges) * self.env.num_lanes
+                    num_lanes = len(self.env.in_lanes)
                     avg_wait = (total_wait_sum / sample_count) / max(num_lanes, 1)
 
                     logger.log(
@@ -262,8 +265,11 @@ class Trainer:
         except KeyboardInterrupt:
             print("\n[WARN] Baseline bi ngat boi nguoi dung.")
         finally:
-            if traci.isLoaded():
-                traci.close()
+            try:
+                if traci.isLoaded():
+                    traci.close()
+            except traci.exceptions.FatalTraCIError:
+                pass
             logger.close()
 
         print("=" * 60)
@@ -274,7 +280,7 @@ class Trainer:
 
 # --- Main (test nhanh) ---
 if __name__ == "__main__":
-    env = TrafficEnv(config=SUMO_CONFIG, use_gui=False)
+    env = TrafficEnv(scenario='med', use_gui=False)
 
     # Tạo MockAgent để test
     agent = MockAgent(
