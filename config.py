@@ -1,0 +1,177 @@
+"""
+Module: config.py
+Mô tả: Các hằng số và helper dùng chung cho toàn bộ dự án.
+       Tập trung tất cả tham số ở đây để dễ điều chỉnh.
+Owner: Member 3
+"""
+
+# --- Imports ---
+import os
+from typing import Protocol, Tuple
+import numpy as np
+
+
+# ---------------------------------------------------------------
+# SUMO Configuration (Member 1's network info)
+# ---------------------------------------------------------------
+
+# ID nút đèn giao thông tại ngã tư trung tâm
+TLS_ID: str = "J_center"
+
+# Các edge đầu vào (4 hướng), mỗi edge có 3 làn (_0, _1, _2)
+IN_EDGES: list = ["north_in", "east_in", "south_in", "west_in"]
+NUM_LANES_PER_EDGE: int = 3
+
+# Tất cả 12 làn vào ngã tư (dùng cho reward tính chính xác)
+IN_LANES: list = [
+    f"{edge}_{i}"
+    for edge in IN_EDGES
+    for i in range(NUM_LANES_PER_EDGE)
+]
+
+# Ánh xạ phase index → ý nghĩa
+PHASES: dict = {
+    0: "NS_green",   # Bắc-Nam xanh, Đông-Tây đỏ
+    1: "NS_yellow",  # Bắc-Nam vàng
+    2: "EW_green",   # Đông-Tây xanh, Bắc-Nam đỏ
+    3: "EW_yellow",  # Đông-Tây vàng
+}
+
+# Đường dẫn file SUMO config theo kịch bản lưu lượng
+SUMO_SCENARIO_CONFIGS: dict = {
+    "low":  "sumo/config_low.sumocfg",
+    "med":  "sumo/config_med.sumocfg",
+    "high": "sumo/config_high.sumocfg",
+}
+DEFAULT_SCENARIO: str = "med"
+
+# Dict tổng hợp cho SUMO — trainer.py, run_baseline.py, test_demo.py dùng
+SUMO_CONFIG: dict = {
+    "tls_id":         TLS_ID,
+    "in_edges":       IN_EDGES,
+    "in_lanes":       IN_LANES,
+    "num_lanes":      NUM_LANES_PER_EDGE,
+    "phases":         PHASES,
+    "scenario_cfgs":  SUMO_SCENARIO_CONFIGS,
+    "default_scenario": DEFAULT_SCENARIO,
+    "max_steps":      3600,
+}
+
+
+# ---------------------------------------------------------------
+# Hyperparameters Training
+# ---------------------------------------------------------------
+NUM_EPISODES: int    = 200
+MAX_STEPS: int       = 3600
+SAVE_EVERY: int      = 20
+PRINT_EVERY: int     = 10
+MODEL_SAVE_DIR: str  = "outputs/models"
+LOG_DIR: str         = "runs/dqn_traffic"
+
+# Dict tổng hợp cho training — trainer.py dùng
+TRAIN_CONFIG: dict = {
+    "num_episodes":    NUM_EPISODES,
+    "max_steps":       MAX_STEPS,
+    "save_interval":   SAVE_EVERY,
+    "log_file":        "outputs/logs/train_log.csv",
+    "baseline_log":    "outputs/logs/baseline_log.csv",
+    "best_model_path": os.path.join(MODEL_SAVE_DIR, "dqn_best.pth"),
+}
+
+
+# ---------------------------------------------------------------
+# Agent Parameters  (state/action dims phải khớp với traffic_env.py)
+# ---------------------------------------------------------------
+#
+# State: 4 queue_norm + 4 wait_norm + 2 phase_one_hot = 10
+STATE_DIM: int       = 10
+NUM_ACTIONS: int     = 2       # 0 = NS_green, 1 = EW_green (env tự chèn yellow)
+USE_DUELING: bool    = False   # True để thử DuelingQNetwork
+
+# Dict tổng hợp cho agent — trainer.py, test_demo.py dùng
+AGENT_CONFIG: dict = {
+    "state_dim":      STATE_DIM,
+    "action_dim":     NUM_ACTIONS,
+    "epsilon_start":  1.0,
+    "epsilon_min":    0.01,
+    "epsilon_decay":  0.995,
+}
+
+
+# ---------------------------------------------------------------
+# Environment Protocol
+# ---------------------------------------------------------------
+
+class EnvProtocol(Protocol):
+    """Interface chuẩn mà TrafficEnv (Member 3) phải implement."""
+
+    def reset(self) -> np.ndarray:
+        """Khởi động SUMO, reset. Trả về state ban đầu."""
+        raise NotImplementedError
+
+    def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
+        """
+        Thực hiện action, chạy mô phỏng 1 bước.
+
+        Returns:
+            next_state, reward, done
+        """
+        raise NotImplementedError
+
+    def close(self) -> None:
+        """Đóng kết nối SUMO."""
+        raise NotImplementedError
+
+
+# ---------------------------------------------------------------
+# Dummy Environment (test khi chưa có SUMO)
+# ---------------------------------------------------------------
+
+class DummyEnv:
+    """
+    Môi trường giả lập để test khi chưa có SUMO + traffic_env.py.
+    Xoá/thay thế bằng TrafficEnv khi Member 3 hoàn thành.
+    """
+
+    def __init__(self, state_dim: int = STATE_DIM, num_actions: int = NUM_ACTIONS) -> None:
+        self.state_dim   = state_dim
+        self.num_actions = num_actions
+        self._step_count = 0
+
+    def reset(self) -> np.ndarray:
+        self._step_count = 0
+        return np.random.rand(self.state_dim).astype(np.float32)
+
+    def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
+        self._step_count += 1
+        next_state = np.random.rand(self.state_dim).astype(np.float32)
+        reward     = -float(np.random.uniform(0, 10))
+        done       = self._step_count >= MAX_STEPS
+        return next_state, reward, done
+
+    def close(self) -> None:
+        pass
+
+
+# ---------------------------------------------------------------
+# load_env helper
+# ---------------------------------------------------------------
+
+def load_env(use_sumo: bool = False, scenario: str = DEFAULT_SCENARIO,
+             use_gui: bool = False) -> EnvProtocol:
+    """
+    Tải môi trường phù hợp.
+
+    Args:
+        use_sumo:  True → TrafficEnv thật (cần SUMO + env/traffic_env.py).
+                   False → DummyEnv để test (mặc định).
+        scenario:  'low', 'med', 'high' — kịch bản lưu lượng xe.
+        use_gui:   True → mở SUMO GUI (chỉ khi use_sumo=True).
+    """
+    if use_sumo:
+        from env.traffic_env import TrafficEnv  # type: ignore
+        print(f"[Config] Dung TrafficEnv (SUMO thuc, scenario={scenario})")
+        return TrafficEnv(scenario=scenario, use_gui=use_gui)
+    else:
+        print("[Config] Dung DummyEnv (khong can SUMO)")
+        return DummyEnv()

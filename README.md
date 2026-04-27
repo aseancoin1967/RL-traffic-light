@@ -1,3 +1,4 @@
+
 # BTL_AIT2004_2 — CSTTNT Nhóm 14
 
 > Điều khiển đèn giao thông thông minh bằng Deep Reinforcement Learning (DQN) + SUMO
@@ -83,4 +84,15 @@ ROUTE_SCENARIOS = {
 | 10| west  → east  (thẳng)| r | G |
 | 11| west  → north (trái) | r | g |
 
----
+
+
+# BTL_AIT2004_2
+BTL môn CSTTNT nhóm 14 
+cd BTL_AIT2004_2
+python -m venv venv
+.\venv\Scripts\activate
+pip install -r requirements.txt
+
+mỗi lần chạy sẽ phải gõ lại lệnh .\venv\Scripts\activate
+
+
