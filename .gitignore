@@ -7,8 +7,12 @@ overview.md
 # Outputs (generated during training)
 outputs/
 runs/
-train.py/
+train.py
+evaluate.py
+config.py
+run_baseline.py
+utils/
 agent/
 trainer/
-utils/
 .vscode/
+env/
