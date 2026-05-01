@@ -111,9 +111,7 @@ class DQNAgent:
         self.epsilon_decay      = epsilon_decay
         self.batch_size         = batch_size
         self.target_update_freq = target_update_freq
-        # Cập nhật target network mỗi N bước learn() — tự động, không cần trainer gọi
-        self.target_update_steps = target_update_freq * 10  # ~mỗi 10 episode * max_steps
-
+       
         # Tự động chọn GPU nếu có, fallback CPU
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -128,7 +126,7 @@ class DQNAgent:
 
         # Optimizer và Loss function
         self.optimizer = optim.Adam(self.q_network.parameters(), lr=learning_rate)
-        self.loss_fn   = nn.MSELoss()
+        self.loss_fn   = nn.SmoothL1Loss()  # Huber loss — ổn định hơn MSE khi reward có outlier
 
         # Replay Buffer
         self.memory = ReplayBuffer(capacity=memory_capacity)
@@ -272,11 +270,8 @@ class DQNAgent:
         self.writer.add_scalar("Train/Q_mean",   q_mean,      self.learn_step)
         self.writer.add_scalar("Train/GradNorm", grad_norm,   self.learn_step)
 
-        # --- Tự động cập nhật target network theo bước ---
-        # Hoạt động với mọi trainer mà không cần trainer gọi update_target_network_if_needed()
-        if self.learn_step % self.target_update_steps == 0:
-            self._sync_target_network()
-            self.writer.add_scalar("Train/TargetUpdate", 1, self.learn_step)
+
+
 
         return {
             "loss":      loss.item(),
@@ -360,8 +355,8 @@ class DQNAgent:
 
 # --- Main: test nhanh module (không cần SUMO) ---
 if __name__ == "__main__":
-    STATE_DIM        = 8    # 4 lane queue + 4 lane waiting time
-    NUM_ACTIONS      = 4    # 4 pha đèn giao thông
+    STATE_DIM        = 10   # 4 queue_norm + 4 wait_norm + 2 phase_one_hot
+    NUM_ACTIONS      = 2    # 0=NS_green, 1=EW_green
     NUM_EPISODES     = 5
     STEPS_PER_EP     = 50
 
