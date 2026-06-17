@@ -29,7 +29,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 from agent.dqn_agent import DQNAgent
-from config import load_env, STATE_DIM, NUM_ACTIONS, MAX_STEPS, MODEL_SAVE_DIR
+from config import load_env, STATE_DIM, NUM_ACTIONS, MAX_STEPS, MODEL_SAVE_DIR, USE_DUELING
 
 
 # --- Constants ---
@@ -37,7 +37,7 @@ EVAL_EPISODES: int  = 20          # Số episode đánh giá
 RESULTS_DIR: str    = "outputs"
 PLOTS_DIR: str      = os.path.join(RESULTS_DIR, "plots")
 LOGS_DIR: str       = os.path.join(RESULTS_DIR, "logs")
-DEFAULT_MODEL: str  = os.path.join(MODEL_SAVE_DIR, "best_model.pth")
+DEFAULT_MODEL: str  = os.path.join(MODEL_SAVE_DIR, "dqn_best.pth")
 
 # Fixed-Time Baseline: thời gian cố định mỗi pha (giây)
 FIXED_GREEN_TIME: int = 30        # Mỗi pha xanh 30 giây — baseline đơn giản
@@ -275,10 +275,11 @@ def evaluate(use_sumo: bool = False, model_path: str = DEFAULT_MODEL, num_episod
     # --- Khởi tạo môi trường ---
     env = load_env(use_sumo=use_sumo)
 
-    # --- Khởi tạo DQN Agent ---
+    # --- Khởi tạo DQN Agent (phải khớp kiến trúc với model đã train) ---
     agent = DQNAgent(
         state_dim=STATE_DIM,
         num_actions=NUM_ACTIONS,
+        use_dueling=USE_DUELING,  # phải khớp với model đã save
         log_dir="runs/eval",
     )
 

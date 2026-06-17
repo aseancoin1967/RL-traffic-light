@@ -163,9 +163,9 @@ class DuelingQNetwork(nn.Module):
 
 # --- Main: test nhanh module không cần chạy training ---
 if __name__ == "__main__":
-    # Tham số thử nghiệm cho bài toán đèn giao thông 1 ngã tư 4 hướng
-    STATE_DIM = 8    # 4 lane queue length + 4 lane waiting time (chuẩn hoá)
-    NUM_ACTIONS = 4  # 4 pha đèn giao thông
+    # Tham số thử nghiệm khớp với config.py thực tế của dự án
+    STATE_DIM = 10   # 4 queue_norm + 4 wait_norm + 2 phase_one_hot
+    NUM_ACTIONS = 2  # 0=NS_green, 1=EW_green
     BATCH_SIZE = 32
 
     print("=" * 50)

@@ -222,7 +222,7 @@ class DQNAgent:
         Thuật toán:
             1. Sample batch (s, a, r, s', done) từ memory.
             2. Tính target: y = r + γ * max_a'[Q_target(s', a')] * (1 - done)
-            3. Tính loss:   L = MSE(Q(s, a), y)
+            3. Tính loss:   L = Huber(Q(s, a), y)  ← SmoothL1Loss, ổn định hơn MSE
             4. Backprop + clip gradient + update weights.
             5. Log metrics vào TensorBoard.
 
@@ -269,9 +269,6 @@ class DQNAgent:
         self.writer.add_scalar("Train/Loss",     loss.item(), self.learn_step)
         self.writer.add_scalar("Train/Q_mean",   q_mean,      self.learn_step)
         self.writer.add_scalar("Train/GradNorm", grad_norm,   self.learn_step)
-
-
-
 
         return {
             "loss":      loss.item(),
@@ -335,7 +332,7 @@ class DQNAgent:
         """
         os.makedirs(os.path.dirname(path), exist_ok=True)
         torch.save(self.q_network.state_dict(), path)
-        print(f"[DQNAgent] Da luu model -> {path}")
+        print(f"[DQNAgent] Đã lưu model → {path}")
 
     def load(self, path: str, map_location: Optional[str] = None) -> None:
         """
@@ -350,7 +347,7 @@ class DQNAgent:
         state_dict = torch.load(path, map_location=device)
         self.q_network.load_state_dict(state_dict)
         self._sync_target_network()
-        print(f"[DQNAgent] Da load model <- {path}")
+        print(f"[DQNAgent] Đã load model ← {path}")
 
 
 # --- Main: test nhanh module (không cần SUMO) ---

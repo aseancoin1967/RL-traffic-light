@@ -147,8 +147,8 @@ class ReplayBuffer:
 
 # --- Main: test nhanh module ---
 if __name__ == "__main__":
-    STATE_DIM   = 8    # 4 lane queue + 4 lane waiting time
-    NUM_ACTIONS = 4    # 4 pha đèn
+    STATE_DIM   = 10   # 4 queue_norm + 4 wait_norm + 2 phase_one_hot
+    NUM_ACTIONS = 2    # 0=NS_green, 1=EW_green
     BATCH_SIZE  = 32
     CAPACITY    = 1_000
 
