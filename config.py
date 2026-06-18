@@ -139,9 +139,12 @@ class DummyEnv:
         self.state_dim   = state_dim
         self.num_actions = num_actions
         self._step_count = 0
+        # last_info: tương thích với TrafficEnv để trainer.py không crash
+        self.last_info: dict = {"avg_waiting_time": 0.0, "queue_length": 0.0}
 
     def reset(self) -> np.ndarray:
         self._step_count = 0
+        self.last_info = {"avg_waiting_time": 0.0, "queue_length": 0.0}
         return np.random.rand(self.state_dim).astype(np.float32)
 
     def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
@@ -149,6 +152,11 @@ class DummyEnv:
         next_state = np.random.rand(self.state_dim).astype(np.float32)
         reward     = -float(np.random.uniform(0, 10))
         done       = self._step_count >= MAX_STEPS
+        # Cập nhật last_info sau mỗi bước (giả lập thông tin môi trường)
+        self.last_info = {
+            "avg_waiting_time": abs(reward),
+            "queue_length": float(np.random.randint(0, 10)),
+        }
         return next_state, reward, done
 
     def close(self) -> None:

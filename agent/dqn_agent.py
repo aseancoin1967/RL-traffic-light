@@ -48,7 +48,7 @@ class DQNAgent:
                           để tạo Bellman target ổn định.
 
     Quy trình sử dụng:
-        agent = DQNAgent(state_dim=8, num_actions=4)
+        agent = DQNAgent(state_dim=10, num_actions=2)
 
         # Trong mỗi step của episode:
         action = agent.select_action(state)
@@ -136,7 +136,7 @@ class DQNAgent:
         self.learn_step = 0  # Đếm tổng số lần gọi learn()
 
         print(
-            f"[DQNAgent] Khởi tạo thành công | device={self.device} | "
+            f"[DQNAgent] Khoi tao thanh cong | device={self.device} | "
             f"network={'Dueling' if use_dueling else 'Standard'} DQN | seed={seed}"
         )
 
@@ -332,7 +332,7 @@ class DQNAgent:
         """
         os.makedirs(os.path.dirname(path), exist_ok=True)
         torch.save(self.q_network.state_dict(), path)
-        print(f"[DQNAgent] Đã lưu model → {path}")
+        print(f"[DQNAgent] Da luu model -> {path}")
 
     def load(self, path: str, map_location: Optional[str] = None) -> None:
         """
@@ -347,7 +347,7 @@ class DQNAgent:
         state_dict = torch.load(path, map_location=device)
         self.q_network.load_state_dict(state_dict)
         self._sync_target_network()
-        print(f"[DQNAgent] Đã load model ← {path}")
+        print(f"[DQNAgent] Da load model <- {path}")
 
 
 # --- Main: test nhanh module (không cần SUMO) ---

@@ -9,6 +9,8 @@ Owner: Member 3
 # --- Imports ---
 import os
 import sys
+import io
+import contextlib
 import numpy as np
 from typing import Tuple, Dict, Any
 
@@ -93,7 +95,9 @@ class TrafficEnv:
             "-c", self.sumocfg,
             "--no-step-log", "true",
             "--no-warnings", "true",
-            "--waiting-time-memory", "1000",  # Quan trọng cho getWaitingTime()
+            "--duration-log.disable", "true",
+            "--log", "nul" if os.name == 'nt' else "/dev/null", # Chặn hoàn toàn log của SUMO
+            "--waiting-time-memory", "1000",
         ]
 
         # Hằng số từ SUMO network
@@ -124,11 +128,26 @@ class TrafficEnv:
         # Đóng kết nối cũ nếu còn
         try:
             if traci.isLoaded():
-                traci.close()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    traci.close()
         except traci.exceptions.FatalTraCIError:
             pass
 
-        traci.start(self.sumo_cmd)
+        # Ép C++ stdout/stderr im lặng hoàn toàn qua OS-level redirection
+        fd_out = os.dup(1)
+        fd_err = os.dup(2)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
+        try:
+            traci.start(self.sumo_cmd)
+        finally:
+            os.dup2(fd_out, 1)
+            os.dup2(fd_err, 2)
+            os.close(devnull)
+            os.close(fd_out)
+            os.close(fd_err)
+            
         self.step_cnt = 0
         self.current_phase = 0
 
@@ -257,6 +276,18 @@ class TrafficEnv:
         """Ngắt kết nối TraCI an toàn."""
         try:
             if traci.isLoaded():
-                traci.close()
+                fd_out = os.dup(1)
+                fd_err = os.dup(2)
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, 1)
+                os.dup2(devnull, 2)
+                try:
+                    traci.close()
+                finally:
+                    os.dup2(fd_out, 1)
+                    os.dup2(fd_err, 2)
+                    os.close(devnull)
+                    os.close(fd_out)
+                    os.close(fd_err)
         except traci.exceptions.FatalTraCIError:
             pass

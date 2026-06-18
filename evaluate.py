@@ -53,11 +53,17 @@ class FixedTimeBaseline:
     Đây là phương pháp truyền thống, dùng làm baseline so sánh với DQN.
     """
 
-    def __init__(self, num_actions: int = NUM_ACTIONS, green_time: int = FIXED_GREEN_TIME) -> None:
-        self.num_actions  = num_actions
-        self.green_time   = green_time
-        self._step_count  = 0
-        self._cur_phase   = 0
+    def __init__(
+        self,
+        num_actions: int = NUM_ACTIONS,
+        green_time: int = FIXED_GREEN_TIME,
+        action_steps: int = 10,
+    ) -> None:
+        self.num_actions = num_actions
+        self.green_time = green_time
+        self.action_steps = max(action_steps, 1)
+        self._decision_count = 0
+        self._cur_phase = 0
 
     def select_action(self, state: np.ndarray, evaluate: bool = True) -> int:
         """
@@ -71,14 +77,15 @@ class FixedTimeBaseline:
             action: Index của pha đèn hiện tại.
         """
         # Chuyển pha mỗi green_time bước
-        self._cur_phase = (self._step_count // self.green_time) % self.num_actions
-        self._step_count += 1
+        decisions_per_phase = max(1, round(self.green_time / self.action_steps))
+        self._cur_phase = (self._decision_count // decisions_per_phase) % self.num_actions
+        self._decision_count += 1
         return self._cur_phase
 
     def reset(self) -> None:
         """Reset về trạng thái ban đầu cho mỗi episode mới."""
-        self._step_count = 0
-        self._cur_phase  = 0
+        self._decision_count = 0
+        self._cur_phase = 0
 
 
 # --- Evaluation Runner ---
@@ -128,7 +135,9 @@ def run_evaluation(
             next_state, reward, done = env.step(action)
 
             ep_reward += reward
-            ep_wait   += abs(reward)  # reward = -waiting_time
+            info = getattr(env, "last_info", {})
+            # Sử dụng total_wait (tổng thời gian chờ thực tế từ SUMO) thay vì abs(reward)
+            ep_wait += float(info.get("total_wait", 0.0))
             state = next_state
 
             if done:
@@ -291,7 +300,10 @@ def evaluate(use_sumo: bool = False, model_path: str = DEFAULT_MODEL, num_episod
         print(f"           Danh gia voi model chua train (ngau nhien).")
 
     # --- Khởi tạo Baseline ---
-    baseline = FixedTimeBaseline(num_actions=NUM_ACTIONS)
+    baseline = FixedTimeBaseline(
+        num_actions=NUM_ACTIONS,
+        action_steps=getattr(env, "action_steps", 10),
+    )
 
     # --- Chạy đánh giá ---
     dqn_rewards, dqn_waits         = run_evaluation(agent,    env, num_episodes, label="DQN")

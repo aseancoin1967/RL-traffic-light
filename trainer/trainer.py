@@ -154,15 +154,15 @@ class Trainer:
                 # TensorBoard logging đã được agent.log_episode đảm nhận
 
                 # In console
-                    elapsed = time.time() - start_time
-                    print(
-                        f"Ep {episode:>4}/{episodes} | "
-                        f"Reward: {total_reward:>8.2f} | "
-                        f"Avg Wait: {last_avg_wait:>6.2f}s | "
-                        f"Eps: {self.agent.epsilon:.4f} | "
-                        f"Loss: {avg_loss:.5f} | "
-                        f"Time: {elapsed:.1f}s"
-                    )
+                elapsed = time.time() - start_time
+                print(
+                    f"Ep {episode:>4}/{episodes} | "
+                    f"Reward: {total_reward:>8.2f} | "
+                    f"Avg Wait: {last_avg_wait:>6.2f}s | "
+                    f"Eps: {self.agent.epsilon:.4f} | "
+                    f"Loss: {avg_loss:.5f} | "
+                    f"Time: {elapsed:.1f}s"
+                )
 
         except KeyboardInterrupt:
             print("\n[WARN] Training bi ngat boi nguoi dung.")
