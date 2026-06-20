@@ -6,9 +6,9 @@
     <node id="J_center" x="0"    y="0"    type="traffic_light"/>
 
     <!-- 4 đầu vào/ra (dead-end) -->
-    <node id="J_north"  x="0"    y="200"  type="priority"/>
-    <node id="J_south"  x="0"    y="-200" type="priority"/>
-    <node id="J_east"   x="200"  y="0"    type="priority"/>
-    <node id="J_west"   x="-200" y="0"    type="priority"/>
+    <node id="J_north"  x="0"    y="500"  type="priority"/>
+    <node id="J_south"  x="0"    y="-500" type="priority"/>
+    <node id="J_east"   x="500"  y="0"    type="priority"/>
+    <node id="J_west"   x="-500" y="0"    type="priority"/>
 
 </nodes>
