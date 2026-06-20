@@ -1,46 +1,53 @@
 """
 Module: evaluate.py
 Mô tả: So sánh hiệu năng DQN Agent vs Fixed-Time Baseline sau training.
-       Chạy N episode đánh giá (không training), ghi kết quả ra CSV
-       và vẽ biểu đồ so sánh.
+       Chạy N episode đánh giá trên CẢ 3 kịch bản (low, med, high),
+       ghi kết quả ra CSV và vẽ biểu đồ so sánh nhóm (Grouped Bar Chart).
 
 Cách chạy:
     .\\venv\\Scripts\\activate
 
-    # So sánh với DummyEnv (test khi chưa có SUMO):
-    python evaluate.py
-
-    # So sánh với SUMO thực:
+    # So sánh với SUMO thực (tất cả 3 kịch bản):
     python evaluate.py --sumo
 
     # Chỉ định model checkpoint:
-    python evaluate.py --sumo --model outputs/models/best_model.pth
+    python evaluate.py --sumo --model outputs/models/dqn_best.pth
+
+    # Số episode mỗi kịch bản:
+    python evaluate.py --sumo --episodes 5
 """
 
 # --- Imports ---
 import os
 import argparse
 import csv
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Dict
 
 import numpy as np
-import torch
 import matplotlib.pyplot as plt
-import seaborn as sns
 
 from agent.dqn_agent import DQNAgent
-from config import load_env, STATE_DIM, NUM_ACTIONS, MAX_STEPS, MODEL_SAVE_DIR, USE_DUELING
+from config import load_env, STATE_DIM, NUM_ACTIONS, MAX_STEPS, MODEL_SAVE_DIR, USE_DUELING, IN_LANES
+import traci
 
 
 # --- Constants ---
-EVAL_EPISODES: int  = 20          # Số episode đánh giá
+EVAL_EPISODES: int  = 5            # Số episode đánh giá mỗi kịch bản
+EVAL_SCENARIOS: List[str] = ["low", "med", "high"]  # 3 kịch bản
 RESULTS_DIR: str    = "outputs"
 PLOTS_DIR: str      = os.path.join(RESULTS_DIR, "plots")
 LOGS_DIR: str       = os.path.join(RESULTS_DIR, "logs")
-DEFAULT_MODEL: str  = os.path.join(MODEL_SAVE_DIR, "dqn_best.pth")
+DEFAULT_MODEL: str  = os.path.join(MODEL_SAVE_DIR, "dqn_final.pth")
+
+# Nhãn thân thiện để hiển thị
+SCENARIO_LABELS = {
+    "low":  "Đường Vắng\n(~240 xe/h)",
+    "med":  "Trung Bình\n(~600 xe/h)",
+    "high": "Tắc Nghẽn\n(~1800 xe/h)",
+}
 
 # Fixed-Time Baseline: thời gian cố định mỗi pha (giây)
-FIXED_GREEN_TIME: int = 30        # Mỗi pha xanh 30 giây — baseline đơn giản
+FIXED_GREEN_TIME: int = 30
 
 
 # --- Fixed-Time Baseline ---
@@ -48,17 +55,10 @@ FIXED_GREEN_TIME: int = 30        # Mỗi pha xanh 30 giây — baseline đơn g
 class FixedTimeBaseline:
     """
     Phương pháp điều khiển đèn cố định (Fixed-Time Control).
-
     Luân phiên chuyển pha theo chu kỳ cố định FIXED_GREEN_TIME giây.
-    Đây là phương pháp truyền thống, dùng làm baseline so sánh với DQN.
     """
 
-    def __init__(
-        self,
-        num_actions: int = NUM_ACTIONS,
-        green_time: int = FIXED_GREEN_TIME,
-        action_steps: int = 10,
-    ) -> None:
+    def __init__(self, num_actions=NUM_ACTIONS, green_time=FIXED_GREEN_TIME, action_steps=10):
         self.num_actions = num_actions
         self.green_time = green_time
         self.action_steps = max(action_steps, 1)
@@ -66,238 +66,311 @@ class FixedTimeBaseline:
         self._cur_phase = 0
 
     def select_action(self, state: np.ndarray, evaluate: bool = True) -> int:
-        """
-        Chọn pha đèn theo chu kỳ cố định, không phụ thuộc state.
-
-        Args:
-            state:    Bỏ qua (baseline không dùng observation).
-            evaluate: Bỏ qua (baseline không có mode explore/exploit).
-
-        Returns:
-            action: Index của pha đèn hiện tại.
-        """
-        # Chuyển pha mỗi green_time bước
         decisions_per_phase = max(1, round(self.green_time / self.action_steps))
         self._cur_phase = (self._decision_count // decisions_per_phase) % self.num_actions
         self._decision_count += 1
         return self._cur_phase
 
     def reset(self) -> None:
-        """Reset về trạng thái ban đầu cho mỗi episode mới."""
         self._decision_count = 0
         self._cur_phase = 0
 
 
-# --- Evaluation Runner ---
+# --- Evaluation Runner (1 kịch bản) ---
 
-def run_evaluation(
+def run_evaluation_on_scenario(
     agent,
     env,
-    num_episodes: int = EVAL_EPISODES,
-    label: str = "Agent",
-) -> Tuple[List[float], List[float]]:
+    scenario: str,
+    num_episodes: int,
+    label: str,
+) -> Tuple[float, float]:
     """
-    Chạy N episode đánh giá với agent/baseline đã cho.
-
-    Args:
-        agent:        DQNAgent hoặc FixedTimeBaseline.
-        env:          Môi trường (TrafficEnv hoặc DummyEnv).
-        num_episodes: Số episode đánh giá.
-        label:        Nhãn hiển thị trong log ("DQN" hoặc "Baseline").
+    Chạy N episode đánh giá trên 1 kịch bản cụ thể.
 
     Returns:
-        Tuple (rewards, wait_times):
-            rewards:    List tổng reward mỗi episode.
-            wait_times: List tổng thời gian chờ mỗi episode (giây).
+    Returns:
+        (avg_reward, avg_wait, avg_throughput, avg_max_queue, last_queue_history): Metrics.
     """
-    rewards: List[float]    = []
-    wait_times: List[float] = []
+    rewards = []
+    wait_times = []
+    throughputs = []
+    max_queues = []
+    last_queue_history = []
 
-    # Tắt epsilon nếu là DQNAgent (đảm bảo greedy hoàn toàn)
     is_dqn = isinstance(agent, DQNAgent)
     if is_dqn:
-        original_epsilon = agent.epsilon
+        saved_eps = agent.epsilon
         agent.epsilon = 0.0
 
-    # Reset baseline nếu cần
     if isinstance(agent, FixedTimeBaseline):
         agent.reset()
 
-    print(f"\n[Evaluate] Dang danh gia {label} ({num_episodes} episodes)...")
-
     for ep in range(num_episodes):
-        state        = env.reset()
-        ep_reward    = 0.0
-        ep_wait      = 0.0
+        state = env.reset(scenario=scenario)
+        ep_reward = 0.0
+        ep_wait   = 0.0
+        ep_throughput = 0
+        ep_max_queue = 0
+        ep_queue_history = []
+        step = 0
+        done = False
 
-        for _ in range(MAX_STEPS):
+        while not done:
             action = agent.select_action(state, evaluate=True)
             next_state, reward, done = env.step(action)
-
             ep_reward += reward
             info = getattr(env, "last_info", {})
-            # Sử dụng total_wait (tổng thời gian chờ thực tế từ SUMO) thay vì abs(reward)
-            ep_wait += float(info.get("total_wait", 0.0))
-            state = next_state
+            ep_wait += float(info.get("avg_waiting_time", 0.0))
+            ep_throughput += info.get("step_arrived", 0)
+            
+            # Record max queue
+            current_queue = info.get("total_queue", 0)
+            if current_queue > ep_max_queue:
+                ep_max_queue = current_queue
+            
+            if step % 10 == 0:
+                ep_queue_history.append(current_queue)
 
-            if done:
-                break
+            state = next_state
+            step += 1
+
+        # Average the waiting time across the episode
+        ep_wait = ep_wait / max(step, 1)
 
         rewards.append(ep_reward)
         wait_times.append(ep_wait)
+        throughputs.append(ep_throughput)
+        max_queues.append(ep_max_queue)
+        last_queue_history = ep_queue_history
+        
+        print(f"  [{label:>8}][{scenario.upper():>4}] Ep {ep+1}/{num_episodes} | "
+              f"Reward: {ep_reward:>8.3f} | Wait: {ep_wait:.0f}s | "
+              f"Thru: {ep_throughput} | MaxQ: {ep_max_queue}")
 
-        print(f"  [{label}] Ep {ep+1:>3}/{num_episodes} | "
-              f"Reward: {ep_reward:>9.2f} | WaitTime: {ep_wait:.1f}s")
-
-    # Khôi phục epsilon sau đánh giá
     if is_dqn:
-        agent.epsilon = original_epsilon
+        agent.epsilon = saved_eps
 
     avg_r = sum(rewards) / len(rewards)
     avg_w = sum(wait_times) / len(wait_times)
-    print(f"  [{label}] Trung binh → Reward: {avg_r:.2f} | WaitTime: {avg_w:.1f}s")
+    avg_t = sum(throughputs) / len(throughputs)
+    avg_q = sum(max_queues) / len(max_queues)
+    return avg_r, avg_w, avg_t, avg_q, last_queue_history
 
-    return rewards, wait_times
+
+# --- Multi-Scenario Evaluation ---
+
+def run_all_scenarios(
+    agent,
+    env,
+    label: str,
+    scenarios: List[str],
+    num_episodes: int,
+) -> Dict[str, Tuple[float, float]]:
+    """
+    Chạy đánh giá trên tất cả kịch bản.
+
+    Returns:
+        Dict: {scenario: (avg_reward, avg_wait, avg_throughput, avg_max_queue)}
+    """
+    results = {}
+    print(f"\n{'='*60}")
+    print(f"  DANH GIA: {label}")
+    print(f"{'='*60}")
+    for sc in scenarios:
+        print(f"\n  > Kich ban: {sc.upper()}")
+        avg_r, avg_w, avg_t, avg_q, q_history = run_evaluation_on_scenario(agent, env, sc, num_episodes, label)
+        results[sc] = (avg_r, avg_w, avg_t, avg_q)
+        print(f"  > [{sc.upper()}] Avg Reward: {avg_r:.3f} | Avg Wait: {avg_w:.0f}s | "
+              f"Avg Thru: {avg_t:.0f} | Avg MaxQ: {avg_q:.0f}")
+        
+        # Save queue history for high scenario to plot later
+        if sc == "high":
+            results[f"queue_history_{sc}"] = q_history
+            
+    return results
 
 
 # --- Save Results to CSV ---
 
 def save_results_csv(
-    dqn_rewards: List[float],
-    dqn_waits: List[float],
-    baseline_rewards: List[float],
-    baseline_waits: List[float],
+    dqn_results: dict,
+    baseline_results: dict,
 ) -> str:
-    """
-    Lưu kết quả so sánh ra file CSV.
-
-    Returns:
-        Đường dẫn file CSV đã lưu.
-    """
+    """Lưu kết quả đánh giá đa kịch bản ra CSV."""
     os.makedirs(LOGS_DIR, exist_ok=True)
     csv_path = os.path.join(LOGS_DIR, "evaluation_results.csv")
 
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["episode", "dqn_reward", "dqn_wait", "baseline_reward", "baseline_wait"])
-        for i, (dr, dw, br, bw) in enumerate(
-            zip(dqn_rewards, dqn_waits, baseline_rewards, baseline_waits), start=1
-        ):
-            writer.writerow([i, f"{dr:.2f}", f"{dw:.2f}", f"{br:.2f}", f"{bw:.2f}"])
+        writer.writerow([
+            "scenario",
+            "dqn_reward", "dqn_wait", "dqn_throughput", "dqn_max_queue",
+            "baseline_reward", "baseline_wait", "baseline_throughput", "baseline_max_queue",
+            "reward_improvement_pct", "wait_reduction_pct"
+        ])
+        for sc in ["low", "med", "high"]:
+            if sc not in dqn_results: continue
+            dr, dw, dt, dq = dqn_results[sc]
+            br, bw, bt, bq = baseline_results[sc]
+            reward_imp = ((dr - br) / abs(br)) * 100 if br != 0 else 0
+            wait_red   = ((bw - dw) / bw) * 100 if bw != 0 else 0
+            writer.writerow([sc, f"{dr:.3f}", f"{dw:.1f}", f"{dt:.1f}", f"{dq:.1f}", 
+                             f"{br:.3f}", f"{bw:.1f}", f"{bt:.1f}", f"{bq:.1f}",
+                             f"{reward_imp:.1f}", f"{wait_red:.1f}"])
 
-    print(f"\n[Evaluate] Da luu CSV → {csv_path}")
+    print(f"\n[Evaluate] Da luu CSV -> {csv_path}")
     return csv_path
-
-
-# --- Plot Comparison ---
-
-def plot_comparison(
-    dqn_rewards: List[float],
-    dqn_waits: List[float],
-    baseline_rewards: List[float],
-    baseline_waits: List[float],
-) -> str:
-    """
-    Vẽ 2 biểu đồ so sánh DQN vs Baseline:
-        1. Tổng reward mỗi episode.
-        2. Tổng thời gian chờ mỗi episode.
-
-    Returns:
-        Đường dẫn file ảnh đã lưu.
-    """
-    os.makedirs(PLOTS_DIR, exist_ok=True)
-    plot_path = os.path.join(PLOTS_DIR, "dqn_vs_baseline.png")
-
-    sns.set_theme(style="darkgrid")
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    episodes = list(range(1, len(dqn_rewards) + 1))
-
-    # --- Biểu đồ 1: Total Reward ---
-    axes[0].plot(episodes, dqn_rewards,      label="DQN",      color="#4CAF50", linewidth=2)
-    axes[0].plot(episodes, baseline_rewards, label="Baseline", color="#F44336", linewidth=2, linestyle="--")
-    axes[0].set_title("Tổng Reward mỗi Episode", fontsize=13, fontweight="bold")
-    axes[0].set_xlabel("Episode")
-    axes[0].set_ylabel("Total Reward")
-    axes[0].legend()
-
-    # --- Biểu đồ 2: Total Waiting Time ---
-    axes[1].plot(episodes, dqn_waits,      label="DQN",      color="#2196F3", linewidth=2)
-    axes[1].plot(episodes, baseline_waits, label="Baseline", color="#FF9800", linewidth=2, linestyle="--")
-    axes[1].set_title("Tổng Thời Gian Chờ mỗi Episode (giây)", fontsize=13, fontweight="bold")
-    axes[1].set_xlabel("Episode")
-    axes[1].set_ylabel("Total Waiting Time (s)")
-    axes[1].legend()
-
-    plt.suptitle("DQN vs Fixed-Time Baseline — Đánh giá hiệu năng", fontsize=15, fontweight="bold", y=1.02)
-    plt.tight_layout()
-    plt.savefig(plot_path, dpi=150, bbox_inches="tight")
-    plt.close()
-
-    print(f"[Evaluate] Da luu bieu do → {plot_path}")
-    return plot_path
 
 
 # --- Print Summary Table ---
 
 def print_summary(
-    dqn_rewards: List[float],
-    dqn_waits: List[float],
-    baseline_rewards: List[float],
-    baseline_waits: List[float],
+    dqn_results: Dict[str, Tuple[float, float]],
+    baseline_results: Dict[str, Tuple[float, float]],
 ) -> None:
-    """In bảng tổng kết so sánh ra console."""
-    dqn_avg_r  = sum(dqn_rewards)  / len(dqn_rewards)
-    base_avg_r = sum(baseline_rewards) / len(baseline_rewards)
-    dqn_avg_w  = sum(dqn_waits)    / len(dqn_waits)
-    base_avg_w = sum(baseline_waits) / len(baseline_waits)
+    """In bang tong ket so sanh theo tung kich ban."""
+    print(f"\n{'='*70}")
+    print(f"  KET QUA SO SANH DA KICH BAN ({EVAL_EPISODES} ep/kich ban)")
+    print(f"{'='*70}")
+    print(f"  {'Kich ban':<12} {'DQN Reward':>12} {'Base Reward':>12} "
+          f"{'DQN Wait':>10} {'Base Wait':>10}")
+    print(f"  {'-'*66}")
+    for sc in ["low", "med", "high"]:
+        if sc not in dqn_results: continue
+        dr, dw, dt, dq = dqn_results[sc]
+        br, bw, bt, bq = baseline_results[sc]
+        reward_imp = ((dr - br) / abs(br)) * 100 if br != 0 else 0
+        wait_red   = ((bw - dw) / bw) * 100 if bw != 0 else 0
+        print(f"  {sc.upper():<12} {dr:>12.3f} {br:>12.3f} "
+              f"{reward_imp:>+8.1f}% {wait_red:>+11.1f}%")
+    print(f"{'='*70}\n")
 
-    improvement_r = ((dqn_avg_r - base_avg_r) / abs(base_avg_r)) * 100
-    improvement_w = ((base_avg_w - dqn_avg_w) / base_avg_w) * 100
 
-    print(f"\n{'='*55}")
-    print(f"  KET QUA SO SANH ({EVAL_EPISODES} episodes)")
-    print(f"{'='*55}")
-    print(f"  {'Metric':<25} {'DQN':>10} {'Baseline':>10}")
-    print(f"  {'-'*45}")
-    print(f"  {'Avg Total Reward':<25} {dqn_avg_r:>10.2f} {base_avg_r:>10.2f}")
-    print(f"  {'Avg Waiting Time (s)':<25} {dqn_avg_w:>10.1f} {base_avg_w:>10.1f}")
-    print(f"  {'-'*45}")
-    print(f"  Reward improvement : {improvement_r:+.1f}%")
-    print(f"  Wait time reduction: {improvement_w:+.1f}%")
-    print(f"{'='*55}\n")
+# --- Plot Grouped Bar Chart ---
+
+def plot_grouped_comparison(
+    dqn_results: Dict[str, Tuple[float, float]],
+    baseline_results: Dict[str, Tuple[float, float]],
+    scenarios: List[str],
+) -> str:
+    """Vẽ Grouped Bar Chart so sánh DQN vs Baseline trên 3 kịch bản."""
+    os.makedirs(PLOTS_DIR, exist_ok=True)
+    plot_path = os.path.join(PLOTS_DIR, "dqn_vs_baseline_multi_scenario.png")
+
+    labels = [SCENARIO_LABELS.get(sc, sc) for sc in scenarios]
+    dqn_rewards   = [dqn_results[sc][0]      for sc in scenarios]
+    base_rewards  = [baseline_results[sc][0] for sc in scenarios]
+    dqn_waits     = [dqn_results[sc][1]      for sc in scenarios]
+    base_waits    = [baseline_results[sc][1] for sc in scenarios]
+
+    x = range(len(scenarios))
+    width = 0.35
+
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+    fig.patch.set_facecolor("#1a1a2e")
+    for ax in axes:
+        ax.set_facecolor("#16213e")
+
+    # --- Biểu đồ 1: Reward ---
+    b1 = axes[0].bar([i - width/2 for i in x], dqn_rewards,  width, label="Dueling DQN", color="#00CC96", alpha=0.85)
+    b2 = axes[0].bar([i + width/2 for i in x], base_rewards, width, label="Baseline",    color="#EF553B", alpha=0.85)
+    axes[0].set_title("So sánh Tổng Reward\n(Cao hơn là tốt hơn)", color="white", fontsize=13, fontweight="bold")
+    axes[0].set_xticks(list(x))
+    axes[0].set_xticklabels(labels, color="white", fontsize=10)
+    axes[0].set_ylabel("Avg Reward (normalized)", color="white")
+    axes[0].tick_params(colors="white")
+    axes[0].legend(facecolor="#1a1a2e", labelcolor="white")
+    axes[0].spines["bottom"].set_color("#666")
+    axes[0].spines["left"].set_color("#666")
+    axes[0].spines["top"].set_visible(False)
+    axes[0].spines["right"].set_visible(False)
+
+    # --- Biểu đồ 2: Max Queue ---
+    axes[1].bar([i - width/2 for i in x], [dqn_results[sc][3] for sc in scenarios],  width, label="Dueling DQN", color="#636EFA", alpha=0.85)
+    axes[1].bar([i + width/2 for i in x], [baseline_results[sc][3] for sc in scenarios], width, label="Baseline",    color="#FFA15A", alpha=0.85)
+    axes[1].set_title("So sánh Hàng Đợi Lớn Nhất (Max Queue)\n(Thấp hơn là tốt hơn)", color="white", fontsize=13, fontweight="bold")
+    axes[1].set_xticks(list(x))
+    axes[1].set_xticklabels(labels, color="white", fontsize=10)
+    axes[1].set_ylabel("Max Queue (số xe)", color="white")
+    axes[1].tick_params(colors="white")
+    axes[1].legend(facecolor="#1a1a2e", labelcolor="white")
+    axes[1].spines["bottom"].set_color("#666")
+    axes[1].spines["left"].set_color("#666")
+    axes[1].spines["top"].set_visible(False)
+    axes[1].spines["right"].set_visible(False)
+
+    fig.suptitle("DQN vs Fixed-Time Baseline — Đánh giá đa kịch bản",
+                 color="white", fontsize=15, fontweight="bold")
+    plt.tight_layout()
+    plt.savefig(plot_path, dpi=150, bbox_inches="tight", facecolor=fig.get_facecolor())
+    plt.close()
+
+    print(f"[Evaluate] Da luu bieu do -> {plot_path}")
+    return plot_path
+
+def plot_queue_history(dqn_results, baseline_results):
+    os.makedirs(PLOTS_DIR, exist_ok=True)
+    plot_path = os.path.join(PLOTS_DIR, "queue_over_time_high.png")
+    
+    dqn_q = dqn_results.get("queue_history_high", [])
+    base_q = baseline_results.get("queue_history_high", [])
+    
+    plt.figure(figsize=(10, 5), facecolor="#1a1a2e")
+    ax = plt.gca()
+    ax.set_facecolor("#16213e")
+    
+    x_dqn = [i * 10 for i in range(len(dqn_q))]
+    x_base = [i * 10 for i in range(len(base_q))]
+    
+    plt.plot(x_dqn, dqn_q, label="Dueling DQN", color="#00CC96", linewidth=2)
+    plt.plot(x_base, base_q, label="Baseline", color="#EF553B", linewidth=2, linestyle="--")
+    
+    plt.title("Tiến trình Xả Hàng Đợi (Kịch bản Bão hòa 4000 xe/h)", color="white", fontsize=13, fontweight="bold")
+    plt.xlabel("Thời gian mô phỏng (giây)", color="white")
+    plt.ylabel("Tổng số xe đang dừng chờ", color="white")
+    plt.legend(facecolor="#1a1a2e", labelcolor="white")
+    ax.tick_params(colors="white")
+    for spine in ax.spines.values():
+        spine.set_color("#666")
+    
+    plt.tight_layout()
+    plt.savefig(plot_path, dpi=150, bbox_inches="tight", facecolor="#1a1a2e")
+    plt.close()
+    
+    print(f"[Evaluate] Da luu bieu do xa hang doi -> {plot_path}")
 
 
 # --- Main ---
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Danh gia DQN vs Fixed-Time Baseline")
-    parser.add_argument("--sumo",  action="store_true", help="Dung SUMO thuc (mac dinh: DummyEnv)")
-    parser.add_argument("--model", type=str, default=DEFAULT_MODEL, help="Duong dan model .pth")
-    parser.add_argument("--episodes", type=int, default=EVAL_EPISODES, help="So episode danh gia")
+    parser.add_argument("--sumo",     action="store_true", help="Dung SUMO thuc")
+    parser.add_argument("--model",    type=str, default=DEFAULT_MODEL, help="Duong dan model .pth")
+    parser.add_argument("--episodes", type=int, default=EVAL_EPISODES,
+                        help=f"So episode danh gia moi kich ban (mac dinh: {EVAL_EPISODES})")
     return parser.parse_args()
 
 
-def evaluate(use_sumo: bool = False, model_path: str = DEFAULT_MODEL, num_episodes: int = EVAL_EPISODES) -> None:
-    """Hàm đánh giá chính."""
+def evaluate(use_sumo=False, model_path=DEFAULT_MODEL, num_episodes=EVAL_EPISODES) -> None:
+    """Hàm đánh giá chính — chạy trên tất cả 3 kịch bản."""
     os.makedirs(RESULTS_DIR, exist_ok=True)
 
-    # --- Khởi tạo môi trường ---
-    env = load_env(use_sumo=use_sumo)
+    # --- Khởi tạo môi trường (kịch bản ban đầu không quan trọng, sẽ đổi trong reset) ---
+    env = load_env(use_sumo=use_sumo, scenario="med")
 
-    # --- Khởi tạo DQN Agent (phải khớp kiến trúc với model đã train) ---
+    # --- Khởi tạo DQN Agent ---
     agent = DQNAgent(
         state_dim=STATE_DIM,
         num_actions=NUM_ACTIONS,
-        use_dueling=USE_DUELING,  # phải khớp với model đã save
+        use_dueling=USE_DUELING,
         log_dir="runs/eval",
     )
-
-    # Load model đã train (nếu tồn tại)
     if os.path.exists(model_path):
         agent.load(model_path)
     else:
         print(f"[Evaluate] Canh bao: Khong tim thay model tai '{model_path}'.")
-        print(f"           Danh gia voi model chua train (ngau nhien).")
+        print("           Danh gia voi model chua train (ngau nhien).")
 
     # --- Khởi tạo Baseline ---
     baseline = FixedTimeBaseline(
@@ -305,14 +378,15 @@ def evaluate(use_sumo: bool = False, model_path: str = DEFAULT_MODEL, num_episod
         action_steps=getattr(env, "action_steps", 10),
     )
 
-    # --- Chạy đánh giá ---
-    dqn_rewards, dqn_waits         = run_evaluation(agent,    env, num_episodes, label="DQN")
-    baseline_rewards, baseline_waits = run_evaluation(baseline, env, num_episodes, label="Baseline")
+    # --- Chạy đánh giá đa kịch bản ---
+    dqn_results      = run_all_scenarios(agent,    env, "DQN",      EVAL_SCENARIOS, num_episodes)
+    baseline_results = run_all_scenarios(baseline, env, "Baseline", EVAL_SCENARIOS, num_episodes)
 
-    # --- Tổng kết & Lưu kết quả ---
-    print_summary(dqn_rewards, dqn_waits, baseline_rewards, baseline_waits)
-    save_results_csv(dqn_rewards, dqn_waits, baseline_rewards, baseline_waits)
-    plot_comparison(dqn_rewards, dqn_waits, baseline_rewards, baseline_waits)
+    # --- Tổng kết & Lưu ---
+    print_summary(dqn_results, baseline_results)
+    save_results_csv(dqn_results, baseline_results)
+    plot_grouped_comparison(dqn_results, baseline_results, EVAL_SCENARIOS)
+    plot_queue_history(dqn_results, baseline_results)
 
     env.close()
     agent.writer.close()
@@ -321,3 +395,6 @@ def evaluate(use_sumo: bool = False, model_path: str = DEFAULT_MODEL, num_episod
 if __name__ == "__main__":
     args = parse_args()
     evaluate(use_sumo=args.sumo, model_path=args.model, num_episodes=args.episodes)
+
+
+
