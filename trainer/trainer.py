@@ -26,6 +26,48 @@ from config import SUMO_CONFIG, TRAIN_CONFIG, AGENT_CONFIG
 # MockAgent đã được xóa. Lớp Trainer giờ yêu cầu truyền trực tiếp DQNAgent.
 
 
+# --- Curriculum Learning Configuration ---
+
+# Bảng Curriculum: (from_ep, to_ep, scenarios, weights)
+CURRICULUM = [
+    (1,   150, ["low", "med"],         [0.40, 0.60]),        # Phase 1 — Nền tảng
+    (151, 350, ["low", "med", "high"], [0.10, 0.50, 0.40]),  # Phase 2 — Nâng cấp
+    (351, 500, ["low", "med", "high"], [0.05, 0.25, 0.70]),  # Phase 3 — Thành thạo
+]
+
+# Tại điểm chuyển Phase: flush buffer và (tùy chọn) warm restart epsilon
+PHASE_TRANSITIONS = {
+    151: {"epsilon_floor": None},   # Chỉ flush, KHÔNG bump (eps ≈ 0.47 đã đủ)
+    351: {"epsilon_floor": 0.25},   # Flush VÀ bump epsilon lên 0.25
+}
+
+
+def get_scenario_for_episode(episode: int) -> str:
+    """Trả về kịch bản ngẫu nhiên phù hợp với phase hiện tại."""
+    for ep_from, ep_to, scenarios, weights in CURRICULUM:
+        if ep_from <= episode <= ep_to:
+            return random.choices(scenarios, weights=weights, k=1)[0]
+    return "med"  # fallback
+
+
+def flush_old_buffer(memory, keep_ratio: float = 0.5) -> int:
+    """
+    Xóa 50% data cũ nhất trong Replay Buffer (FIFO).
+    Giải quyết Lagged Learning khi chuyển sang Phase mới.
+
+    Returns:
+        Số transitions đã xóa.
+    """
+    current_size = len(memory)
+    keep_size = int(current_size * keep_ratio)
+    removed = current_size - keep_size
+    # ReplayBuffer wrap deque bên trong self.buffer → gọi popleft() trên deque đó
+    while len(memory.buffer) > keep_size:
+        memory.buffer.popleft()
+    return removed
+
+
+
 class Trainer:
     """
     Quản lý quá trình huấn luyện DQN agent và chạy baseline.
@@ -65,6 +107,8 @@ class Trainer:
         logger = CSVLogger(log_path=log_file, mode='train')
 
         best_reward = float('-inf')
+        # Per-scenario best tracking — tránh bị chỉ lưu model của LOW
+        best_reward_per_scenario: dict = {"low": float('-inf'), "med": float('-inf'), "high": float('-inf')}
 
         print("=" * 60)
         print(f">> BAT DAU TRAINING -- {episodes} episodes")
@@ -76,7 +120,41 @@ class Trainer:
 
         try:
             for episode in range(1, episodes + 1):
-                state = self.env.reset()
+
+                # --- Curriculum: xác định kịch bản cho episode này ---
+                chosen_scenario = get_scenario_for_episode(episode)
+
+                # --- Kiểm tra điểm chuyển Phase ---
+                if episode in PHASE_TRANSITIONS:
+                    config = PHASE_TRANSITIONS[episode]
+                    phase_num = {151: 2, 351: 3}.get(episode, "?")
+                    prev_phase = phase_num - 1
+
+                    print(f"\n{'='*60}")
+                    print(f"[Phase {phase_num}] Ep {episode}: Bat dau Phase {phase_num}!")
+
+                    # 0. MILESTONE: Lưu model TRƯỚC khi flush (= tổng kết Phase vừa xong)
+                    if best_model_path:
+                        milestone_path = best_model_path.replace(
+                            'dqn_best.pth', f'dqn_phase{prev_phase}_ep{episode-1}.pth'
+                        )
+                        self.agent.save(milestone_path)
+                        print(f"[Phase {phase_num}] Milestone saved: {os.path.basename(milestone_path)}")
+
+                    # 1. BAT BUOC: Flush 50% data cu trong Replay Buffer
+                    if hasattr(self.agent, 'memory'):
+                        removed = flush_old_buffer(self.agent.memory, keep_ratio=0.5)
+                        print(f"[Phase {phase_num}] Flushed {removed} transitions khoi Replay Buffer")
+
+                    # 2. TUY CHON: Warm restart Epsilon neu co yeu cau
+                    floor = config["epsilon_floor"]
+                    if floor is not None and self.agent.epsilon < floor:
+                        self.agent.epsilon = floor
+                        print(f"[Phase {phase_num}] Epsilon warm restart -> {floor}")
+                    print(f"{'='*60}\n")
+
+                # --- Bắt đầu episode với kịch bản đã chọn ---
+                state = self.env.reset(scenario=chosen_scenario)
                 done = False
                 total_reward = 0.0
                 total_loss = 0.0
@@ -128,9 +206,10 @@ class Trainer:
 
                 avg_loss = total_loss / max(loss_count, 1)
 
-                # Ghi log
+                # Ghi log (thêm cột Scenario)
                 logger.log(
                     Episode=episode,
+                    Scenario=chosen_scenario,
                     Total_Reward=round(total_reward, 2),
                     Average_Waiting_Time=round(last_avg_wait, 2),
                     Epsilon=round(self.agent.epsilon, 4),
@@ -138,11 +217,17 @@ class Trainer:
                     Steps=step_in_episode
                 )
 
-                # Lưu best model
+                # Lưu best model PER-SCENARIO (tránh LOW luôn thắng)
+                sc = chosen_scenario
+                if total_reward > best_reward_per_scenario.get(sc, float('-inf')):
+                    best_reward_per_scenario[sc] = total_reward
+                    sc_model_path = best_model_path.replace('dqn_best.pth', f'dqn_best_{sc}.pth')
+                    if best_model_path:
+                        self.agent.save(sc_model_path)
+
+                # Cập nhật best_reward toàn cục (chỉ để in ra cuối, không dùng lưu)
                 if total_reward > best_reward:
                     best_reward = total_reward
-                    if best_model_path:
-                        self.agent.save(best_model_path)
 
                 # Lưu checkpoint định kỳ
                 if episode % save_interval == 0:
@@ -153,11 +238,12 @@ class Trainer:
 
                 # TensorBoard logging đã được agent.log_episode đảm nhận
 
-                # In console
+                # In console (thêm Scenario)
                 elapsed = time.time() - start_time
                 print(
                     f"Ep {episode:>4}/{episodes} | "
-                    f"Reward: {total_reward:>8.2f} | "
+                    f"[{chosen_scenario.upper():>4}] | "
+                    f"Reward: {total_reward:>7.3f} | "
                     f"Avg Wait: {last_avg_wait:>6.2f}s | "
                     f"Eps: {self.agent.epsilon:.4f} | "
                     f"Loss: {avg_loss:.5f} | "
@@ -170,8 +256,18 @@ class Trainer:
             self.env.close()
             logger.close()
 
+        # Lưu FINAL MODEL (model sau khi train xong toàn bộ — dùng cho evaluate)
+        if best_model_path:
+            final_path = best_model_path.replace('dqn_best.pth', 'dqn_final.pth')
+            self.agent.save(final_path)
+            print(f"   Final model da luu: {final_path}")
+
         print("=" * 60)
-        print(f">> HOAN THANH TRAINING -- Best Reward: {best_reward:.2f}")
+        print(f">> HOAN THANH TRAINING")
+        print(f"   Best per scenario: "
+              f"LOW={best_reward_per_scenario.get('low', 0):.3f} | "
+              f"MED={best_reward_per_scenario.get('med', 0):.3f} | "
+              f"HIGH={best_reward_per_scenario.get('high', 0):.3f}")
         print(f"   Log da luu tai: {log_file}")
         print("=" * 60)
 

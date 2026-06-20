@@ -1,36 +1,51 @@
 """
 reward.py — Tính toán hàm Reward cho môi trường giao thông.
 
-Công thức reward (từ member3.md):
-    Reward = -(sum(QueueLength) + alpha * sum(WaitingTime))
+Công thức reward (cập nhật v2 — Multi-Scenario Curriculum):
+    Đầu vào là giá trị ĐÃ được Global Normalize về [0, 1].
+    Reward = -(queue_norm + alpha * wait_norm) + bonus_queue_reduction
+
+    Ưu điểm:
+        - Biên độ reward ổn định trong [-2, +1] bất kể kịch bản nào.
+        - Tránh gradient instability khi huấn luyện đa kịch bản.
 
 Owner: Member 3
 """
 
-def calculate_reward(current_queue: float, current_wait: float, last_queue: float, alpha: float = 0.5) -> float:
+
+def calculate_reward(
+    queue_norm: float,
+    wait_norm: float,
+    last_queue_norm: float,
+    alpha: float = 0.5,
+    is_switched: bool = False
+) -> float:
     """
-    Tính toán hàm Reward dựa trên queue length và waiting time.
-    Đã scale để tránh Q-value bùng nổ, và thêm bonus khi giảm queue.
+    Tính toán hàm Reward từ các giá trị đã được Global Normalize.
 
     Tham số:
-        current_queue (float): Tổng queue hiện tại.
-        current_wait (float): Tổng thời gian chờ hiện tại.
-        last_queue (float): Tổng queue ở step trước (để tính difference).
-        alpha (float): Trọng số phạt cho thời gian chờ.
+        queue_norm (float): Tổng queue đã normalize về [0, 1].
+        wait_norm (float): Tổng waiting time đã normalize về [0, 1].
+        last_queue_norm (float): Tổng queue normalize ở step trước.
+        alpha (float): Trọng số phạt cho thời gian chờ (mặc định 0.5).
 
     Returns:
-        reward (float): Giá trị reward.
+        reward (float): Giá trị reward trong khoảng xấp xỉ [-2, +1].
+
+    Phân tích biên độ:
+        base  ∈ [-1.5, 0]    (khi queue_norm=1, wait_norm=1 → base=-1.5)
+        bonus ∈ [-0.5, +0.5] (khi queue thay đổi ±1.0)
+        → reward ∈ [-2.0, +0.5] trong thực tế
     """
-    # Scale variables: chia queue cho 10, wait cho 100
-    scaled_queue = current_queue / 10.0
-    scaled_wait = current_wait / 100.0
+    # Phạt dựa trên tắc nghẽn hiện tại (âm)
+    base = -(queue_norm + alpha * wait_norm)
 
-    # Base reward (âm)
-    base_reward = -(scaled_queue + alpha * scaled_wait)
+    # Thưởng/phạt dựa trên xu hướng thay đổi hàng đợi
+    # Dương khi queue giảm (tốt), âm khi queue tăng (xấu)
+    bonus = (last_queue_norm - queue_norm) * 0.5
 
-    # Bonus khi giảm queue (reward dương), penalty khi tăng queue (reward âm)
-    queue_diff = last_queue - current_queue
-    bonus = queue_diff * 0.5
+    # Phạt trực tiếp nếu AI lạm dụng việc đảo pha liên tục (tránh kẹt ngoài rìa bản đồ)
+    if is_switched:
+        bonus -= 0.5
 
-    reward = base_reward + bonus
-    return reward
+    return base + bonus
