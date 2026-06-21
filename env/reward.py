@@ -17,35 +17,47 @@ def calculate_reward(
     queue_norm: float,
     wait_norm: float,
     last_queue_norm: float,
-    alpha: float = 0.5,
+    max_wait_time: float,
+    current_phase_duration: float,
     is_switched: bool = False
 ) -> float:
     """
-    Tính toán hàm Reward từ các giá trị đã được Global Normalize.
+    Tính toán hàm Reward cải tiến cho mạng DQN điều khiển giao thông.
+    Được thiết kế chống nhiễu Gradient, Gridlock và Reward Hacking.
 
     Tham số:
-        queue_norm (float): Tổng queue đã normalize về [0, 1].
-        wait_norm (float): Tổng waiting time đã normalize về [0, 1].
-        last_queue_norm (float): Tổng queue normalize ở step trước.
-        alpha (float): Trọng số phạt cho thời gian chờ (mặc định 0.5).
-
-    Returns:
-        reward (float): Giá trị reward trong khoảng xấp xỉ [-2, +1].
-
-    Phân tích biên độ:
-        base  ∈ [-1.5, 0]    (khi queue_norm=1, wait_norm=1 → base=-1.5)
-        bonus ∈ [-0.5, +0.5] (khi queue thay đổi ±1.0)
-        → reward ∈ [-2.0, +0.5] trong thực tế
+        queue_norm: Tổng queue đã normalize [0, 1].
+        wait_norm: Tổng waiting time đã normalize [0, 1].
+        last_queue_norm: Tổng queue normalize ở step trước.
+        max_wait_time: Thời gian chờ lớn nhất của 1 phương tiện bất kỳ (giây).
+        current_phase_duration: Thời gian pha xanh hiện tại đã duy trì (giây).
+        is_switched: Cờ báo hiệu AI vừa ra quyết định chuyển pha.
     """
-    # Phạt dựa trên tắc nghẽn hiện tại (âm)
-    base = -(queue_norm + alpha * wait_norm)
+    # 1. Phạt phi tuyến tính Hàng đợi (Non-linear Queue Penalty)
+    # Tăng tuyến tính lúc đầu, bùng nổ khi queue_norm -> 1 để ép AI sợ Gridlock.
+    queue_penalty = queue_norm + 2.0 * (queue_norm ** 2)
+    
+    wait_penalty = 0.5 * wait_norm
 
-    # Thưởng/phạt dựa trên xu hướng thay đổi hàng đợi
-    # Dương khi queue giảm (tốt), âm khi queue tăng (xấu)
-    bonus = (last_queue_norm - queue_norm) * 0.5
+    # 2. Phạt Fairness dựa trên xe chờ lâu nhất (Max Wait Penalty)
+    # Ngưỡng chịu đựng tối đa: 100 giây.
+    max_wait_norm = min(max_wait_time / 100.0, 1.0)
+    fairness_penalty = max_wait_norm ** 2
 
-    # Phạt trực tiếp nếu AI lạm dụng việc đảo pha liên tục (tránh kẹt ngoài rìa bản đồ)
+    # Tổng hợp các hình phạt trạng thái cơ bản
+    base = -(queue_penalty + wait_penalty + fairness_penalty)
+
+    # 3. Thưởng giảm hàng đợi vượt nhiễu Gradient (Scaled Bonus)
+    # Khuyếch đại lên 10 lần để tín hiệu vượt ngưỡng nhiễu của Neural Net.
+    scale_factor = 10.0
+    bonus = (last_queue_norm - queue_norm) * scale_factor
+    # Giới hạn an toàn tránh phần thưởng quá đột biến
+    bonus = max(min(bonus, 1.0), -1.0)
+
+    # 4. Phạt động chuyển pha (Minimum Green Time = 20s)
+    switch_penalty = 0.0
     if is_switched:
-        bonus -= 0.5
+        if current_phase_duration < 20.0:
+            switch_penalty = -1.0 # Phạt nặng nếu chuyển pha quá sớm (flickering)
 
-    return base + bonus
+    return base + bonus + switch_penalty
