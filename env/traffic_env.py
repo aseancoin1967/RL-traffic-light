@@ -84,6 +84,7 @@ class TrafficEnv:
                 f"Scenario '{scenario}' khong hop le. "
                 f"Chon: {list(SUMO_SCENARIO_CONFIGS.keys())}"
             )
+        self.scenario = scenario
         self.sumocfg = SUMO_SCENARIO_CONFIGS[scenario]
 
         # Chọn binary
@@ -109,22 +110,48 @@ class TrafficEnv:
         # Trạng thái nội bộ
         self.step_cnt = 0
         self.current_phase = 0         # Pha hiện tại (0: NS_green, 2: EW_green)
+        self.current_phase_duration = 0.0 # Thời gian duy trì pha hiện tại (giây)
 
         # Thông tin bổ sung cho Trainer (cập nhật mỗi step)
         self.last_info: Dict[str, Any] = {}
-        self.last_total_queue: float = 0.0
+        self.last_queue_norm: float = 0.0  # Đã normalize (dùng trong reward)
 
         # State/Action dims
         self.state_dim = STATE_DIM     # 10: 4 queue_norm + 4 wait_norm + 2 phase_one_hot
         self.action_dim = NUM_ACTIONS  # 2 (0=NS_green, 1=EW_green)
 
-    def reset(self) -> np.ndarray:
+        # Global Normalization — dùng giới hạn vật lý thực tế của ngã tư
+        # Đảm bảo MDP property: cùng state vật lý → cùng vector state
+        # bất kể đang chạy kịch bản nào.
+        self.GLOBAL_MAX_QUEUE = 150.0   # xe tổng 4 edges
+        self.GLOBAL_MAX_WAIT  = 2000.0  # giây tổng 4 edges
+
+    def reset(self, scenario: str = None) -> np.ndarray:
         """
         Khởi động lại SUMO, trả về trạng thái ban đầu.
+
+        Tham số:
+            scenario (str, optional): Nếu truyền vào, sẽ đổi sang kịch bản này.
+                Dùng trong Curriculum Training: mỗi episode gọi reset(scenario=chosen)
 
         Returns:
             state (np.ndarray): Vector trạng thái ban đầu (10 phần tử).
         """
+        # Cập nhật kịch bản nếu được yêu cầu
+        if scenario is not None and scenario in SUMO_SCENARIO_CONFIGS:
+            self.scenario = scenario
+            self.sumocfg = SUMO_SCENARIO_CONFIGS[scenario]
+            sumo_binary = "sumo-gui" if self.use_gui else "sumo"
+            self.sumo_cmd = [
+                sumo_binary,
+                "-c", self.sumocfg,
+                "--no-step-log", "true",
+                "--no-warnings", "true",
+                "--duration-log.disable", "true",
+                "--log", "nul" if os.name == 'nt' else "/dev/null",
+                "--waiting-time-memory", "1000",
+                "--random", "true",  # Bật random seed để mỗi episode sinh xe khác nhau
+            ]
         # Đóng kết nối cũ nếu còn
         try:
             if traci.isLoaded():
@@ -150,6 +177,7 @@ class TrafficEnv:
             
         self.step_cnt = 0
         self.current_phase = 0
+        self.current_phase_duration = 0.0
 
         # Ép đèn giao thông tuân theo pha ban đầu (NS_green)
         traci.trafficlight.setPhase(self.tls_id, self.current_phase)
@@ -160,9 +188,10 @@ class TrafficEnv:
             'total_wait': 0.0,
             'current_phase': self.current_phase,
         }
-        self.last_total_queue = 0.0
+        self.last_queue_norm = 0.0  # Reset giá trị normalize của queue
 
-        return self._get_state()
+        state, _, _, _ = self._get_state()
+        return state
 
     def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
         """
@@ -183,7 +212,13 @@ class TrafficEnv:
         target_phase = 0 if action == 0 else 2
 
         # --- Xử lý chuyển pha (thêm pha vàng nếu cần) ---
-        if target_phase != self.current_phase:
+        is_switched = (target_phase != self.current_phase)
+        
+        # Lưu lại thời gian pha cũ để tính phạt (Phần 1)
+        old_phase_duration = self.current_phase_duration
+        
+        if is_switched:
+            self.current_phase_duration = 0.0 # Reset bộ đếm thời gian pha
             # Chạy pha vàng chuyển tiếp
             yellow_phase = self.current_phase + 1  # Phase 1 = NS_yellow, Phase 3 = EW_yellow
             if yellow_phase >= len(PHASES):
@@ -199,25 +234,36 @@ class TrafficEnv:
             # Chuyển sang pha mới
             self.current_phase = target_phase
             traci.trafficlight.setPhase(self.tls_id, self.current_phase)
+            
+        # LUÔN cộng dồn thời gian cho pha hiện tại cho dù vừa mới chuyển (Phần 2)
+        self.current_phase_duration += self.action_steps
 
         # --- Chạy action_steps bước mô phỏng với pha hiện tại ---
+        arrived_vehicles = 0
         for _ in range(self.action_steps):
             if self.step_cnt >= self.max_steps:
                 break
             traci.simulationStep()
+            arrived_vehicles += traci.simulation.getArrivedNumber()
             self.step_cnt += 1
 
-        # --- Tính thông tin bổ sung (cho Trainer/Demo) ---
-        total_queue = 0.0
-        total_wait = 0.0
-        for lane_id in self.in_lanes:
-            total_queue += traci.lane.getLastStepHaltingNumber(lane_id)
-            total_wait += traci.lane.getWaitingTime(lane_id)
+        # GỌI HÀM LẤY STATE VÀ METRIC CÙNG LÚC (Tiết kiệm 50% thời gian chạy)
+        next_state, total_queue, total_wait, max_wait = self._get_state()
 
-        # --- Thu thập trạng thái mới và tính reward ---
-        next_state = self._get_state()
-        reward = calculate_reward(total_queue, total_wait, self.last_total_queue, alpha=0.5)
-        self.last_total_queue = total_queue
+        # --- Normalize theo Global Normalization (Khong cap min=1.0 cho reward de phat gridlock) ---
+        queue_norm_total = total_queue / self.GLOBAL_MAX_QUEUE
+        wait_norm_total  = total_wait  / self.GLOBAL_MAX_WAIT
+
+        # --- Tính reward từ giá trị đã normalize ---
+        reward = calculate_reward(
+            queue_norm=queue_norm_total,
+            wait_norm=wait_norm_total,
+            last_queue_norm=self.last_queue_norm,
+            max_wait_time=max_wait,
+            current_phase_duration=old_phase_duration if is_switched else self.current_phase_duration,
+            is_switched=is_switched
+        )
+        self.last_queue_norm = queue_norm_total
 
         num_lanes = len(self.in_lanes)
         avg_wait = total_wait / max(num_lanes, 1)
@@ -227,50 +273,74 @@ class TrafficEnv:
             'total_queue': total_queue,
             'total_wait': total_wait,
             'current_phase': self.current_phase,
+            'scenario': self.scenario,
+            'step_arrived': arrived_vehicles,
         }
 
         done = self.step_cnt >= self.max_steps
 
         return next_state, float(reward), done
 
-    def _get_state(self) -> np.ndarray:
+    def _get_state(self) -> Tuple[np.ndarray, float, float, float]:
         """
-        Trích xuất trạng thái từ SUMO qua TraCI.
-
-        Tổng hợp (sum) queue và waiting time theo edge, normalize về [0, 1].
-        Thêm one-hot encoding cho current_phase.
-        Giữ state_dim = 10.
+        Trích xuất trạng thái từ SUMO qua TraCI. (Tối ưu hóa giảm tải TCP)
 
         Returns:
-            state_vector (np.ndarray): Mảng 1D gồm 10 phần tử
+            state_vector (np.ndarray): Mảng 1D gồm 12 phần tử
+            total_queue (float): Tổng xe kẹt (tính cả pending)
+            total_wait (float): Tổng thời gian chờ
+            max_wait_time (float): Thời gian chờ lớn nhất
         """
         queue_per_edge = []
         wait_per_edge = []
+        max_wait_time = 0.0
+        total_wait = 0.0
+
+        # Khắc phục POMDP: chia đều pending_vehicles cho các edge
+        pending_vehicles = len(traci.simulation.getPendingVehicles())
+        pending_per_edge = pending_vehicles / max(len(self.in_edges), 1)
+        total_queue = float(pending_vehicles)
 
         for edge in self.in_edges:
-            edge_queue = 0.0
+            edge_queue = pending_per_edge
             edge_wait = 0.0
             for lane_idx in range(self.num_lanes):
                 lane_id = f"{edge}_{lane_idx}"
-                # Số xe đang dừng (tốc độ < 0.1 m/s)
-                edge_queue += traci.lane.getLastStepHaltingNumber(lane_id)
-                # Tổng thời gian chờ của các xe trên làn (giây)
-                edge_wait += traci.lane.getWaitingTime(lane_id)
+                
+                # Truy vấn TraCI ĐÚNG 1 LẦN tại đây
+                halting = traci.lane.getLastStepHaltingNumber(lane_id)
+                waiting = traci.lane.getWaitingTime(lane_id)
+                
+                edge_queue += halting
+                edge_wait += waiting
+                total_queue += halting
+                total_wait += waiting
+                
+                # Trích xuất max_wait_time cho State Vector
+                veh_ids = traci.lane.getLastStepVehicleIDs(lane_id)
+                for veh_id in veh_ids:
+                    max_wait_time = max(max_wait_time, traci.vehicle.getWaitingTime(veh_id))
+                    
             queue_per_edge.append(edge_queue)
             wait_per_edge.append(edge_wait)
 
-        # Normalize (giả định max queue/edge ~ 50, max wait/edge ~ 500)
-        MAX_QUEUE = 50.0
-        MAX_WAIT = 500.0
-        queue_norm = [min(q / MAX_QUEUE, 1.0) for q in queue_per_edge]
-        wait_norm = [min(w / MAX_WAIT, 1.0) for w in wait_per_edge]
+        # Global Normalization — nhất quán mọi kịch bản
+        # 30 xe luôn = 30/(150/4) = 0.8 bất kể kịch bản nào
+        MAX_QUEUE_PER_EDGE = self.GLOBAL_MAX_QUEUE / len(self.in_edges)  # 150/4 = 37.5
+        MAX_WAIT_PER_EDGE  = self.GLOBAL_MAX_WAIT  / len(self.in_edges)  # 2000/4 = 500
+        queue_norm = [min(q / MAX_QUEUE_PER_EDGE, 1.0) for q in queue_per_edge]
+        wait_norm  = [min(w / MAX_WAIT_PER_EDGE,  1.0) for w in wait_per_edge]
 
         # One-hot encoding cho pha (0: NS, 2: EW)
         phase_features = [1.0, 0.0] if self.current_phase == 0 else [0.0, 1.0]
+        
+        # Bổ sung 2 tham số bị thiếu (POMDP fix)
+        duration_norm = min(self.current_phase_duration / 60.0, 1.0)
+        max_wait_norm = min(max_wait_time / 100.0, 1.0)
 
-        # Nối thành mảng 1D: 4 queue + 4 wait + 2 phase = 10 phần tử
-        state_vector = np.array(queue_norm + wait_norm + phase_features, dtype=np.float32)
-        return state_vector
+        # Nối thành mảng 1D: 4 queue + 4 wait + 2 phase + 1 duration + 1 max_wait = 12 phần tử
+        state_vector = np.array(queue_norm + wait_norm + phase_features + [duration_norm, max_wait_norm], dtype=np.float32)
+        return state_vector, total_queue, total_wait, max_wait_time
 
     def close(self) -> None:
         """Ngắt kết nối TraCI an toàn."""

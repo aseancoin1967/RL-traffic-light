@@ -37,23 +37,23 @@
     -->
 
     <!-- Flows Hướng Bắc -->
-    <flow id="flow_NS_S" type="car" route="NS_straight" begin="0" end="3600" vehsPerHour="36" departLane="best"/>
-    <flow id="flow_NS_L" type="car" route="N_left"      begin="0" end="3600" vehsPerHour="12" departLane="best"/>
-    <flow id="flow_NS_R" type="car" route="N_right"     begin="0" end="3600" vehsPerHour="12" departLane="best"/>
+    <flow id="flow_NS_S" type="car" route="NS_straight" begin="0" end="3600" probability="0.0100" departLane="best"/>
+    <flow id="flow_NS_L" type="car" route="N_left"      begin="0" end="3600" probability="0.0033" departLane="best"/>
+    <flow id="flow_NS_R" type="car" route="N_right"     begin="0" end="3600" probability="0.0033" departLane="best"/>
 
     <!-- Flows Hướng Nam -->
-    <flow id="flow_SN_S" type="car" route="SN_straight" begin="0" end="3600" vehsPerHour="36" departLane="best"/>
-    <flow id="flow_SN_L" type="car" route="S_left"      begin="0" end="3600" vehsPerHour="12" departLane="best"/>
-    <flow id="flow_SN_R" type="car" route="S_right"     begin="0" end="3600" vehsPerHour="12" departLane="best"/>
+    <flow id="flow_SN_S" type="car" route="SN_straight" begin="0" end="3600" probability="0.0100" departLane="best"/>
+    <flow id="flow_SN_L" type="car" route="S_left"      begin="0" end="3600" probability="0.0033" departLane="best"/>
+    <flow id="flow_SN_R" type="car" route="S_right"     begin="0" end="3600" probability="0.0033" departLane="best"/>
 
     <!-- Flows Hướng Đông -->
-    <flow id="flow_EW_S" type="car" route="EW_straight" begin="0" end="3600" vehsPerHour="36" departLane="best"/>
-    <flow id="flow_EW_L" type="car" route="E_left"      begin="0" end="3600" vehsPerHour="12" departLane="best"/>
-    <flow id="flow_EW_R" type="car" route="E_right"     begin="0" end="3600" vehsPerHour="12" departLane="best"/>
+    <flow id="flow_EW_S" type="car" route="EW_straight" begin="0" end="3600" probability="0.0100" departLane="best"/>
+    <flow id="flow_EW_L" type="car" route="E_left"      begin="0" end="3600" probability="0.0033" departLane="best"/>
+    <flow id="flow_EW_R" type="car" route="E_right"     begin="0" end="3600" probability="0.0033" departLane="best"/>
 
     <!-- Flows Hướng Tây -->
-    <flow id="flow_WE_S" type="car" route="WE_straight" begin="0" end="3600" vehsPerHour="36" departLane="best"/>
-    <flow id="flow_WE_L" type="car" route="W_left"      begin="0" end="3600" vehsPerHour="12" departLane="best"/>
-    <flow id="flow_WE_R" type="car" route="W_right"     begin="0" end="3600" vehsPerHour="12" departLane="best"/>
+    <flow id="flow_WE_S" type="car" route="WE_straight" begin="0" end="3600" probability="0.0100" departLane="best"/>
+    <flow id="flow_WE_L" type="car" route="W_left"      begin="0" end="3600" probability="0.0033" departLane="best"/>
+    <flow id="flow_WE_R" type="car" route="W_right"     begin="0" end="3600" probability="0.0033" departLane="best"/>
 
 </routes>

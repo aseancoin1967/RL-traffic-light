@@ -28,20 +28,27 @@ def run_gui_simulation(mode="ai", scenario="eval"):
     
     agent = None
     if mode == "ai":
-        model_path = os.path.join(MODEL_SAVE_DIR, "dqn_best.pth")
+        # Dùng dqn_final.pth — model sau toàn bộ 500 ep Curriculum (Low+Med+High)
+        model_path = os.path.join(MODEL_SAVE_DIR, "dqn_final.pth")
         if not os.path.exists(model_path):
-            print(f"[LỖI] Không tìm thấy file model {model_path}!")
+            # Fallback: thử dqn_ep500.pth (checkpoint cuối)
+            model_path = os.path.join(MODEL_SAVE_DIR, "dqn_ep500.pth")
+        if not os.path.exists(model_path):
+            print(f"[LỖI] Không tìm thấy model! Hãy train trước: python trainer/trainer.py --sumo")
             return
         
         agent = DQNAgent(state_dim=STATE_DIM, num_actions=NUM_ACTIONS, use_dueling=USE_DUELING)
         agent.load(model_path)
         agent.epsilon = 0.0 # Tắt khám phá ngẫu nhiên
+        print(f"[OK] Đã load model: {os.path.basename(model_path)}")
         
     print("\n[MẸO]: Trên cửa sổ SUMO, bạn có thể chỉnh thanh 'Delay (ms)' lên khoảng 50-100 để xem xe chạy chậm lại.")
     print("👉 HÃY NHẤN NÚT PLAY (MŨI TÊN XANH LÁ) TRÊN PHẦN MỀM SUMO ĐỂ BẮT ĐẦU!\n")
 
     state = env.reset()
     ep_reward = 0.0
+    ep_wait = 0.0
+    ep_throughput = 0
     step_count = 0
     
     # Từ điển dịch pha đèn
@@ -101,6 +108,10 @@ def run_gui_simulation(mode="ai", scenario="eval"):
         # Thực thi mô phỏng
         next_state, reward, done = env.step(action)
         ep_reward += reward
+        info = getattr(env, "last_info", {})
+        ep_wait += float(info.get("avg_waiting_time", 0.0))
+        ep_throughput += info.get("step_arrived", 0)
+        
         state = next_state
         step_count += 1
         
@@ -110,7 +121,9 @@ def run_gui_simulation(mode="ai", scenario="eval"):
         if done:
             break
             
-    print(f"\n🎉 XONG KỊCH BẢN '{mode.upper()}'! Tổng Reward: {ep_reward:.2f}")
+    avg_wait = ep_wait / max(step_count, 1)
+    print(f"\n🎉 XONG KỊCH BẢN '{mode.upper()}'!")
+    print(f"📊 Kết quả: Reward = {ep_reward:.2f} | Thời gian chờ TB = {avg_wait:.1f}s | Tổng xe đi qua = {ep_throughput} xe")
     print("Đóng môi trường...\n")
     env.close()
 
@@ -119,18 +132,31 @@ if __name__ == "__main__":
     
     while True:
         print("Vui lòng chọn kịch bản bạn muốn xem:")
-        print("1. Chạy Baseline (Đèn cố định 30s)")
-        print("2. Chạy AI Dueling DQN (Tự động thích ứng)")
-        print("3. Thoát")
+        print("1. Baseline - Đường Vắng   (~240 xe/h)")
+        print("2. Baseline - Trung Bình   (~600 xe/h)")
+        print("3. Baseline - Tắc Nghẽn   (~4000 xe/h)")
+        print("4. AI DQN   - Đường Vắng   (~240 xe/h)")
+        print("5. AI DQN   - Trung Bình   (~600 xe/h)")
+        print("6. AI DQN   - Tắc Nghẽn   (~4000 xe/h)  ← ẤN TƯỢNG NHẤT!")
+        print("7. Thoát")
         
-        choice = input("Nhập lựa chọn của bạn (1/2/3): ").strip()
+        choice = input("\nNhập lựa chọn (1-7): ").strip()
         
-        if choice == '1':
-            run_gui_simulation(mode="baseline", scenario=DEFAULT_SCENARIO)
-        elif choice == '2':
-            run_gui_simulation(mode="ai", scenario=DEFAULT_SCENARIO)
-        elif choice == '3':
+        scenario_map = {
+            '1': ("baseline", "low"),
+            '2': ("baseline", "med"),
+            '3': ("baseline", "high"),
+            '4': ("ai", "low"),
+            '5': ("ai", "med"),
+            '6': ("ai", "high"),
+        }
+        
+        if choice in scenario_map:
+            mode, scenario = scenario_map[choice]
+            run_gui_simulation(mode=mode, scenario=scenario)
+        elif choice == '7':
             print("Tạm biệt!")
             break
         else:
-            print("Lựa chọn không hợp lệ, vui lòng thử lại!")
+            print("Lựa chọn không hợp lệ, vui lòng thử lại!\n")
+

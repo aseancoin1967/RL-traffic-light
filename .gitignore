@@ -6,9 +6,19 @@ venv/
 member1_plannings.md
 overview.md
 filemd/
-.github/
 .vscode/
+.github/
+
 # Outputs (generated during training)
-outputs/
+# Bỏ qua toàn bộ rác trong outputs (logs, plots, etc.)
+outputs/*
+
+# NHƯNG cho phép Git theo dõi thư mục models
+!outputs/models/
+outputs/models/*
+
+# GIỮ LẠI các file Model xịn nhất để người khác chạy được demo (demo.py)
+!outputs/models/dqn_final.pth
+!outputs/models/dqn_best_*.pth
 runs/
 tests/

@@ -95,4 +95,4 @@ pip install -r requirements.txt
 
 mỗi lần chạy sẽ phải gõ lại lệnh .\venv\Scripts\activate
 
-
+Bật web lên: streamlit run dashboard.py
