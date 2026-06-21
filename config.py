@@ -42,9 +42,8 @@ SUMO_SCENARIO_CONFIGS: dict = {
     "low":  "sumo/config_low.sumocfg",
     "med":  "sumo/config_med.sumocfg",
     "high": "sumo/config_high.sumocfg",
-    "eval": "sumo/config_eval.sumocfg", 
 }
-DEFAULT_SCENARIO: str = "eval"
+DEFAULT_SCENARIO: str = "high"
 
 # Dict tổng hợp cho SUMO — trainer.py, run_baseline.py, test_demo.py dùng
 SUMO_CONFIG: dict = {

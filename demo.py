@@ -12,7 +12,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-def run_gui_simulation(mode="ai", scenario="eval"):
+def run_gui_simulation(mode="ai", scenario="high"):
     """
     Chạy mô phỏng có Giao Diện (GUI). 
     mode = 'baseline' hoặc 'ai'
