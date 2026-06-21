@@ -15,7 +15,7 @@ outputs/models/*
 !outputs/models/dqn_best_*.pth
 
 # Bỏ qua các file md rác
-filemd/
+
 
 .github/
 runs/
