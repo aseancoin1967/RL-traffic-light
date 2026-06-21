@@ -85,8 +85,8 @@ TRAIN_CONFIG: dict = {
 # Agent Parameters  (state/action dims phải khớp với traffic_env.py)
 # ---------------------------------------------------------------
 #
-# State: 4 queue_norm + 4 wait_norm + 2 phase_one_hot = 10
-STATE_DIM: int       = 10
+# State: 4 queue_norm + 4 wait_norm + 2 phase_one_hot + 1 duration_norm + 1 max_wait_norm = 12
+STATE_DIM: int       = 12
 NUM_ACTIONS: int     = 2       # 0 = NS_green, 1 = EW_green (env tự chèn yellow)
 USE_DUELING: bool    = True    # Dueling DQN — tách V(s) + A(s,a), tốt hơn cho traffic
 
