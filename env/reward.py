@@ -1,16 +1,37 @@
 """
-reward.py — Tính toán hàm Reward cho môi trường giao thông.
+reward.py — Tính toán hàm Reward cho môi trường giao thông (v3 — Lean & Bounded).
 
-Công thức reward (cập nhật v2 — Multi-Scenario Curriculum):
-    Đầu vào là giá trị ĐÃ được Global Normalize về [0, 1].
-    Reward = -(queue_norm + alpha * wait_norm) + bonus_queue_reduction
+Thiết kế lại (v3):
+    Đầu vào là các giá trị ĐÃ được Global Normalize. Hàm gọn lại còn 3 nhóm
+    penalty độc lập + 1 shaping đúng lý thuyết, TẤT CẢ đều chặn biên xác định.
 
-    Ưu điểm:
-        - Biên độ reward ổn định trong [-2, +1] bất kể kịch bản nào.
-        - Tránh gradient instability khi huấn luyện đa kịch bản.
+    reward = base + shaping
+        base    = -(congestion + fairness + emergency)
+        shaping = W_SHAPE * (last_queue_norm - GAMMA * queue_norm)   # potential-based
+
+    Trong đó (queue_norm, wait_norm được CAP ≤ 1.0 ngay tại đây):
+        congestion = W_QUEUE*queue_norm + W_QUEUE_SQ*queue_norm^2 + W_WAIT*wait_norm
+        fairness   = W_FAIR  * min(max_wait/FAIR_NORM, 1)^2
+        emergency  = W_EMERG * min(emergency_wait/EMERG_NORM, 1)
+
+    Khác biệt so với v2:
+        - Bỏ bonus shaping bị clip (sai lý thuyết, hack được) → thay bằng
+          potential-based shaping ĐÚNG: F = γ·Φ(s') − Φ(s), Φ(s) = −queue_norm.
+          Không clip ⇒ policy-invariant (Ng et al. 1999), telescoping đúng.
+        - Cap mọi penalty ⇒ biên reward xác định ≈ [-5.5, +0.5] (cấu hình mặc định).
+        - Bỏ switch_penalty: min-green nay enforce bằng ACTION MASKING trong agent.
+        - Trọng số tập trung tại REWARD_CONFIG (config.py).
 
 Owner: Member 3
 """
+
+# --- Imports ---
+import os
+import sys
+
+# Cho phép import config từ thư mục root khi gọi trực tiếp module này
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import REWARD_CONFIG
 
 
 def calculate_reward(
@@ -18,46 +39,63 @@ def calculate_reward(
     wait_norm: float,
     last_queue_norm: float,
     max_wait_time: float,
-    current_phase_duration: float,
-    is_switched: bool = False
+    emergency_wait: float = 0.0,
 ) -> float:
     """
-    Tính toán hàm Reward cải tiến cho mạng DQN điều khiển giao thông.
-    Được thiết kế chống nhiễu Gradient, Gridlock và Reward Hacking.
+    Tính reward cho DQN điều khiển giao thông (lean, bounded).
 
     Tham số:
-        queue_norm: Tổng queue đã normalize [0, 1].
-        wait_norm: Tổng waiting time đã normalize [0, 1].
-        last_queue_norm: Tổng queue normalize ở step trước.
-        max_wait_time: Thời gian chờ lớn nhất của 1 phương tiện bất kỳ (giây).
-        current_phase_duration: Thời gian pha xanh hiện tại đã duy trì (giây).
-        is_switched: Cờ báo hiệu AI vừa ra quyết định chuyển pha.
+        queue_norm:      Tổng queue đã normalize (sẽ được cap ≤ 1.0 tại đây).
+        wait_norm:       Tổng waiting time đã normalize (sẽ được cap ≤ 1.0).
+        last_queue_norm: queue_norm của step trước (dùng cho potential shaping).
+        max_wait_time:   Thời gian chờ lớn nhất của 1 phương tiện bất kỳ (giây).
+        emergency_wait:  Tổng thời gian chờ của CÁC XE ƯU TIÊN (giây).
+
+    Returns:
+        reward (float) — biên xác định ≈ [-5.5, +0.5] với REWARD_CONFIG mặc định.
     """
-    # 1. Phạt phi tuyến tính Hàng đợi (Non-linear Queue Penalty)
-    # Tăng tuyến tính lúc đầu, bùng nổ khi queue_norm -> 1 để ép AI sợ Gridlock.
-    queue_penalty = queue_norm + 2.0 * (queue_norm ** 2)
-    
-    wait_penalty = 0.5 * wait_norm
+    W_QUEUE    = REWARD_CONFIG["W_QUEUE"]
+    W_QUEUE_SQ = REWARD_CONFIG["W_QUEUE_SQ"]
+    W_WAIT     = REWARD_CONFIG["W_WAIT"]
+    W_FAIR     = REWARD_CONFIG["W_FAIR"]
+    W_EMERG    = REWARD_CONFIG["W_EMERG"]
+    W_SHAPE    = REWARD_CONFIG["W_SHAPE"]
+    GAMMA      = REWARD_CONFIG["GAMMA"]
+    FAIR_NORM  = REWARD_CONFIG["FAIR_NORM"]
+    EMERG_NORM = REWARD_CONFIG["EMERG_NORM"]
 
-    # 2. Phạt Fairness dựa trên xe chờ lâu nhất (Max Wait Penalty)
-    # Ngưỡng chịu đựng tối đa: 100 giây.
-    max_wait_norm = min(max_wait_time / 100.0, 1.0)
-    fairness_penalty = max_wait_norm ** 2
+    # --- Cap đầu vào để đảm bảo biên xác định (phòng env truyền > 1.0) ---
+    queue_norm = min(queue_norm, 1.0)
+    wait_norm  = min(wait_norm,  1.0)
 
-    # Tổng hợp các hình phạt trạng thái cơ bản
-    base = -(queue_penalty + wait_penalty + fairness_penalty)
+    # 1. Congestion — queue chủ đạo + mild quadratic (gridlock-fear), bounded vì đã cap
+    congestion = W_QUEUE * queue_norm + W_QUEUE_SQ * (queue_norm ** 2) + W_WAIT * wait_norm
 
-    # 3. Thưởng giảm hàng đợi vượt nhiễu Gradient (Scaled Bonus)
-    # Khuyếch đại lên 10 lần để tín hiệu vượt ngưỡng nhiễu của Neural Net.
-    scale_factor = 10.0
-    bonus = (last_queue_norm - queue_norm) * scale_factor
-    # Giới hạn an toàn tránh phần thưởng quá đột biến
-    bonus = max(min(bonus, 1.0), -1.0)
+    # 2. Fairness — phạt xe chờ lâu nhất (tail/starvation)
+    max_wait_norm = min(max_wait_time / FAIR_NORM, 1.0)
+    fairness = W_FAIR * (max_wait_norm ** 2)
 
-    # 4. Phạt động chuyển pha (Minimum Green Time = 20s)
-    switch_penalty = 0.0
-    if is_switched:
-        if current_phase_duration < 20.0:
-            switch_penalty = -1.0 # Phạt nặng nếu chuyển pha quá sớm (flickering)
+    # 3. Emergency — phạt xe ưu tiên, đã chặn biên
+    emergency = W_EMERG * min(emergency_wait / EMERG_NORM, 1.0)
 
-    return base + bonus + switch_penalty
+    base = -(congestion + fairness + emergency)
+
+    # 4. Potential-based shaping ĐÚNG (Ng et al. 1999): Φ(s) = −queue_norm
+    #    F = γ·Φ(s') − Φ(s) = last_queue_norm − γ·queue_norm  (KHÔNG clip, policy-invariant)
+    shaping = W_SHAPE * (last_queue_norm - GAMMA * queue_norm)
+
+    return base + shaping
+
+
+# --- Main: kiểm tra nhanh biên reward (không cần SUMO) ---
+if __name__ == "__main__":
+    print("queue  reward")
+    last = 0.0
+    for i in range(16):
+        q = i / 10.0  # 0.0 → 1.5 (vượt 1.0 để test cap)
+        r = calculate_reward(
+            queue_norm=q, wait_norm=q, last_queue_norm=last,
+            max_wait_time=q * 200.0, emergency_wait=q * 100.0,
+        )
+        print(f"{q:5.2f}  {r:7.3f}")
+        last = min(q, 1.0)

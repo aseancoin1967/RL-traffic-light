@@ -144,7 +144,12 @@ class DQNAgent:
     # ACTION SELECTION
     # ---------------------------------------------------------------
 
-    def select_action(self, state: np.ndarray, evaluate: bool = False) -> int:
+    def select_action(
+        self,
+        state: np.ndarray,
+        evaluate: bool = False,
+        action_mask: Optional[np.ndarray] = None,
+    ) -> int:
         """
         Chọn action theo chiến lược Epsilon-Greedy (hoặc Greedy khi evaluate).
 
@@ -152,10 +157,21 @@ class DQNAgent:
             state:    Observation hiện tại từ môi trường, shape (state_dim,).
             evaluate: False (mặc định) → epsilon-greedy (dùng khi training).
                       True             → greedy thuần (dùng khi đánh giá/demo).
+            action_mask: Mask các action HỢP LỆ, shape (num_actions,) kiểu bool.
+                      None (mặc định) → mọi action hợp lệ (backward-compatible).
+                      Dùng để enforce Min-Green (env.get_action_mask()).
 
         Returns:
             action: Index của pha đèn giao thông được chọn [0, num_actions-1].
         """
+        # Danh sách action được phép theo mask
+        if action_mask is not None:
+            allowed = np.flatnonzero(action_mask)
+            if allowed.size == 0:  # an toàn: mask rỗng → coi như cho phép tất cả
+                allowed = np.arange(self.num_actions)
+        else:
+            allowed = np.arange(self.num_actions)
+
         # Evaluate mode: luôn chọn action tốt nhất, không exploration
         if evaluate or random.random() >= self.epsilon:
             state_tensor = (
@@ -164,11 +180,17 @@ class DQNAgent:
                 .to(self.device)
             )
             with torch.no_grad():  # Không cần gradient khi inference
-                q_values = self.q_network(state_tensor)
-            return int(q_values.argmax(dim=1).item())
+                q_values = self.q_network(state_tensor).squeeze(0)
+            # Mask: gán -inf cho action không hợp lệ trước khi argmax
+            if action_mask is not None and allowed.size < self.num_actions:
+                masked = torch.full_like(q_values, float("-inf"))
+                idx = torch.as_tensor(allowed, dtype=torch.long, device=self.device)
+                masked[idx] = q_values[idx]
+                q_values = masked
+            return int(q_values.argmax().item())
 
-        # Training mode + exploration: chọn ngẫu nhiên
-        return random.randint(0, self.num_actions - 1)
+        # Training mode + exploration: chọn ngẫu nhiên trong các action hợp lệ
+        return int(random.choice(allowed))
 
     # ---------------------------------------------------------------
     # STORE TRANSITION

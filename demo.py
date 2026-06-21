@@ -66,8 +66,9 @@ def run_gui_simulation(mode="ai", scenario="eval"):
             # Hàm step sẽ tự động đếm step_cnt và chạy logic cố định
             pass 
         else:
-            # Chạy AI
-            action = agent.select_action(state, evaluate=True)
+            # Chạy AI — enforce Min-Green qua action mask
+            action_mask = env.get_action_mask() if hasattr(env, "get_action_mask") else None
+            action = agent.select_action(state, evaluate=True, action_mask=action_mask)
             
             # Bình luận trực tiếp (Live Commentary)
             current_phase = env.current_phase
@@ -77,10 +78,14 @@ def run_gui_simulation(mode="ai", scenario="eval"):
                 print(f"⏱ Giây {env.step_cnt}:")
                 print(f"   🚗 Hàng đợi: Bắc-Nam ({q_ns} xe), Đông-Tây ({q_ew} xe)")
                 
+                # Cảnh báo xe cứu thương (từ state vector index 12 và 13)
+                if len(state) >= 14 and (state[12] > 0 or state[13] > 0):
+                    print(f"   🚑 KHẨN CẤP: Có xe ưu tiên đang hú còi xin đường!")
+
                 if current_phase == target_phase:
                     print(f"   🤖 AI quyết định: GIỮ ĐÈN XANH hướng {phase_names[current_phase]} (Tiếp tục xả xe)")
                 else:
-                    print(f"   🚨 AI quyết định: ĐỔI ĐÈN sang hướng {phase_names[target_phase]} (Phát hiện ùn tắc)")
+                    print(f"   🚨 AI quyết định: ĐỔI ĐÈN sang hướng {phase_names[target_phase]} (Phát hiện ùn tắc/xe ưu tiên)")
                 print("-" * 40)
         
         # Action cho Baseline không quan trọng nếu TrafficEnv được thiết kế tự chạy fixed-time?

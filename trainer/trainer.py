@@ -163,8 +163,13 @@ class Trainer:
                 last_avg_wait = 0.0
 
                 while not done:
+                    # Lấy action mask (enforce Min-Green) — DummyEnv không có method này
+                    action_mask = (
+                        self.env.get_action_mask()
+                        if hasattr(self.env, "get_action_mask") else None
+                    )
                     # Agent chọn action
-                    action = self.agent.select_action(state)
+                    action = self.agent.select_action(state, action_mask=action_mask)
 
                     # Thực thi action trong environment (3 giá trị)
                     next_state, reward, done = self.env.step(action)

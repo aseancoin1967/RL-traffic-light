@@ -30,7 +30,7 @@ from env.reward import calculate_reward
 from config import (
     TLS_ID, IN_EDGES, IN_LANES, NUM_LANES_PER_EDGE,
     PHASES, SUMO_SCENARIO_CONFIGS, DEFAULT_SCENARIO,
-    STATE_DIM, NUM_ACTIONS,
+    STATE_DIM, NUM_ACTIONS, MIN_GREEN_TIME,
 )
 
 
@@ -213,10 +213,7 @@ class TrafficEnv:
 
         # --- Xử lý chuyển pha (thêm pha vàng nếu cần) ---
         is_switched = (target_phase != self.current_phase)
-        
-        # Lưu lại thời gian pha cũ để tính phạt (Phần 1)
-        old_phase_duration = self.current_phase_duration
-        
+
         if is_switched:
             self.current_phase_duration = 0.0 # Reset bộ đếm thời gian pha
             # Chạy pha vàng chuyển tiếp
@@ -254,14 +251,15 @@ class TrafficEnv:
         queue_norm_total = total_queue / self.GLOBAL_MAX_QUEUE
         wait_norm_total  = total_wait  / self.GLOBAL_MAX_WAIT
 
-        # --- Tính reward từ giá trị đã normalize ---
+        # --- Tính reward từ giá trị đã normalize (v3: lean, bounded) ---
+        # Min-green nay enforce bằng action masking (get_action_mask) nên reward
+        # không còn nhận current_phase_duration / is_switched.
         reward = calculate_reward(
             queue_norm=queue_norm_total,
             wait_norm=wait_norm_total,
             last_queue_norm=self.last_queue_norm,
             max_wait_time=max_wait,
-            current_phase_duration=old_phase_duration if is_switched else self.current_phase_duration,
-            is_switched=is_switched
+            emergency_wait=getattr(self, 'last_emergency_wait', 0.0)
         )
         self.last_queue_norm = queue_norm_total
 
@@ -281,6 +279,25 @@ class TrafficEnv:
 
         return next_state, float(reward), done
 
+    def get_action_mask(self) -> np.ndarray:
+        """
+        Trả về mask các action HỢP LỆ tại trạng thái hiện tại (enforce Min-Green).
+
+        Nếu pha hiện tại chưa duy trì đủ MIN_GREEN_TIME giây → chỉ cho phép GIỮ
+        pha hiện tại (mask hết các action chuyển pha). Khi đã đủ → cho phép cả 2.
+
+        Quy ước action: 0 = NS_green (phase 0), 1 = EW_green (phase 2).
+
+        Returns:
+            mask (np.ndarray[bool]) shape (action_dim,): True = action được phép.
+        """
+        mask = np.ones(self.action_dim, dtype=bool)
+        if self.current_phase_duration < MIN_GREEN_TIME:
+            current_action = 0 if self.current_phase == 0 else 1
+            mask[:] = False
+            mask[current_action] = True
+        return mask
+
     def _get_state(self) -> Tuple[np.ndarray, float, float, float]:
         """
         Trích xuất trạng thái từ SUMO qua TraCI. (Tối ưu hóa giảm tải TCP)
@@ -295,6 +312,9 @@ class TrafficEnv:
         wait_per_edge = []
         max_wait_time = 0.0
         total_wait = 0.0
+        emergency_ns = 0.0
+        emergency_ew = 0.0
+        emergency_wait_total = 0.0
 
         # Khắc phục POMDP: chia đều pending_vehicles cho các edge
         pending_vehicles = len(traci.simulation.getPendingVehicles())
@@ -316,13 +336,23 @@ class TrafficEnv:
                 total_queue += halting
                 total_wait += waiting
                 
-                # Trích xuất max_wait_time cho State Vector
+                # Trích xuất max_wait_time và emergency cho State Vector
                 veh_ids = traci.lane.getLastStepVehicleIDs(lane_id)
                 for veh_id in veh_ids:
-                    max_wait_time = max(max_wait_time, traci.vehicle.getWaitingTime(veh_id))
+                    veh_wait = traci.vehicle.getWaitingTime(veh_id)
+                    max_wait_time = max(max_wait_time, veh_wait)
+                    if traci.vehicle.getTypeID(veh_id) == "emergency":
+                        # Cập nhật số lượng và tổng thời gian chờ của xe ưu tiên
+                        if edge in ["north_in", "south_in"]:
+                            emergency_ns += 1.0
+                        else:
+                            emergency_ew += 1.0
+                        emergency_wait_total += veh_wait
                     
             queue_per_edge.append(edge_queue)
             wait_per_edge.append(edge_wait)
+            
+        self.last_emergency_wait = emergency_wait_total
 
         # Global Normalization — nhất quán mọi kịch bản
         # 30 xe luôn = 30/(150/4) = 0.8 bất kể kịch bản nào
@@ -337,9 +367,13 @@ class TrafficEnv:
         # Bổ sung 2 tham số bị thiếu (POMDP fix)
         duration_norm = min(self.current_phase_duration / 60.0, 1.0)
         max_wait_norm = min(max_wait_time / 100.0, 1.0)
+        
+        # Chuẩn hóa số lượng xe ưu tiên (giả sử tối đa 5 xe/hướng là 1.0)
+        em_ns_norm = min(emergency_ns / 5.0, 1.0)
+        em_ew_norm = min(emergency_ew / 5.0, 1.0)
 
-        # Nối thành mảng 1D: 4 queue + 4 wait + 2 phase + 1 duration + 1 max_wait = 12 phần tử
-        state_vector = np.array(queue_norm + wait_norm + phase_features + [duration_norm, max_wait_norm], dtype=np.float32)
+        # Nối thành mảng 1D: 4 queue + 4 wait + 2 phase + 1 duration + 1 max_wait + 2 emergency = 14 phần tử
+        state_vector = np.array(queue_norm + wait_norm + phase_features + [duration_norm, max_wait_norm, em_ns_norm, em_ew_norm], dtype=np.float32)
         return state_vector, total_queue, total_wait, max_wait_time
 
     def close(self) -> None:

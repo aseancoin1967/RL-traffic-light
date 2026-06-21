@@ -117,7 +117,13 @@ def run_evaluation_on_scenario(
         done = False
 
         while not done:
-            action = agent.select_action(state, evaluate=True)
+            # Enforce Min-Green qua action mask cho DQN (baseline tự cycle pha riêng)
+            if is_dqn and hasattr(env, "get_action_mask"):
+                action = agent.select_action(
+                    state, evaluate=True, action_mask=env.get_action_mask()
+                )
+            else:
+                action = agent.select_action(state, evaluate=True)
             next_state, reward, done = env.step(action)
             ep_reward += reward
             info = getattr(env, "last_info", {})
