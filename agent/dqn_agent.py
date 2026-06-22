@@ -367,8 +367,45 @@ class DQNAgent:
         """
         device = map_location if map_location else self.device
         state_dict = torch.load(path, map_location=device)
+        current_state = self.q_network.state_dict()
+
+        adapted = []
+        for key, loaded_tensor in list(state_dict.items()):
+            if key not in current_state:
+                continue
+
+            target_tensor = current_state[key]
+            if loaded_tensor.shape == target_tensor.shape:
+                continue
+
+            # Compatibility for checkpoints trained with STATE_DIM=14.
+            # The new state removed the final 2 emergency features, so the first
+            # linear layer can be truncated from 14 inputs to 12.
+            if (
+                loaded_tensor.ndim == 2
+                and target_tensor.ndim == 2
+                and loaded_tensor.shape[0] == target_tensor.shape[0]
+            ):
+                old_in = loaded_tensor.shape[1]
+                new_in = target_tensor.shape[1]
+                if old_in > new_in:
+                    state_dict[key] = loaded_tensor[:, :new_in]
+                    adapted.append(f"{key}: {old_in}->{new_in}")
+                    continue
+                if old_in < new_in:
+                    padded = target_tensor.clone()
+                    padded[:, :old_in] = loaded_tensor
+                    state_dict[key] = padded
+                    adapted.append(f"{key}: {old_in}->{new_in}")
+                    continue
+
         self.q_network.load_state_dict(state_dict)
         self._sync_target_network()
+        if adapted:
+            print(
+                "[DQNAgent] Adapted checkpoint input dimension(s): "
+                + ", ".join(adapted)
+            )
         print(f"[DQNAgent] Da load model <- {path}")
 
 

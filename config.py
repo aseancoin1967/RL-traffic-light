@@ -113,13 +113,13 @@ MIN_GREEN_TIME: int = 20
 # Reward Configuration (lean, bounded — xem env/reward.py)
 # ---------------------------------------------------------------
 # Tất cả trọng số/normalizer tập trung tại đây để dễ tinh chỉnh.
-# Biên reward xác định ≈ [-3.5, +0.5] với cấu hình mặc định dưới đây:
-#   base ∈ [-(W_QUEUE+W_QUEUE_SQ+W_WAIT+W_FAIR), 0] = [-3.0, 0]
+# Biên reward xác định ≈ [-3.25, +0.5] với cấu hình mặc định dưới đây:
+#   base ∈ [-(W_QUEUE+W_QUEUE_SQ+W_WAIT+W_FAIR), 0] = [-2.75, 0]
 #   shaping ∈ [-W_SHAPE*GAMMA, +W_SHAPE] ≈ [-0.495, +0.5]
 REWARD_CONFIG: dict = {
     "W_QUEUE":    1.0,    # phạt tuyến tính hàng đợi (queue_norm đã cap ≤ 1)
-    "W_QUEUE_SQ": 1.0,    # phạt bậc 2 (gridlock-fear), bounded vì queue_norm đã cap
-    "W_WAIT":     0.5,    # phạt thời gian chờ tổng (wait_norm đã cap ≤ 1)
+    "W_QUEUE_SQ": 0.25,   # giảm phạt bậc 2 để bớt ép agent đảo pha kiểu fixed-timer
+    "W_WAIT":     1.0,    # tăng phạt thời gian chờ để vẫn chống starvation/gridlock
     "W_FAIR":     0.5,    # phạt fairness (xe chờ lâu nhất)
     "W_SHAPE":    0.5,    # hệ số potential-based shaping
     "GAMMA":      0.99,   # discount cho shaping — khớp gamma của agent
