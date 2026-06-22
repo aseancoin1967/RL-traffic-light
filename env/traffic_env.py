@@ -317,41 +317,51 @@ class TrafficEnv:
         pending_per_edge = pending_vehicles / max(len(self.in_edges), 1)
         total_queue = float(pending_vehicles)
 
-        from config import NORTH_EDGES, SOUTH_EDGES, EAST_EDGES, WEST_EDGES
-        directions = [NORTH_EDGES, SOUTH_EDGES, EAST_EDGES, WEST_EDGES]
-        
-        for edges in directions:
-            dir_queue = 0.0
-            dir_wait = 0.0
-            for edge in edges:
-                if edge not in self.in_edges:
-                    continue
-                halting = traci.edge.getLastStepHaltingNumber(edge)
-                waiting = traci.edge.getWaitingTime(edge)
+        for edge in self.in_edges:
+            edge_queue = pending_per_edge
+            edge_wait = 0.0
+            for lane_idx in range(self.num_lanes):
+                lane_id = f"{edge}_{lane_idx}"
                 
-                dir_queue += halting
-                dir_wait += waiting
+                # Truy vấn TraCI ĐÚNG 1 LẦN tại đây
+                halting = traci.lane.getLastStepHaltingNumber(lane_id)
+                waiting = traci.lane.getWaitingTime(lane_id)
                 
+                edge_queue += halting
+                edge_wait += waiting
                 total_queue += halting
                 total_wait += waiting
                 
-                veh_ids = traci.edge.getLastStepVehicleIDs(edge)
-                for veh_id in veh_ids:
-                    veh_wait = traci.vehicle.getWaitingTime(veh_id)
-                    max_wait_time = max(max_wait_time, veh_wait)
-                    
-            # Phân bổ xe pending đều cho 4 hướng
-            dir_queue += (pending_vehicles / 4.0)
-            
-            queue_per_edge.append(dir_queue)
-            wait_per_edge.append(dir_wait)
+                # Tối ưu TCP: thay vì hỏi wait time TẤT CẢ xe (scale xấu khi kẹt),
+                # chỉ hỏi xe đầu hàng (sát vạch dừng) làm XẤP XỈ cho max_wait_time.
+                # LƯU Ý: đây là xấp xỉ, KHÔNG phải đẳng thức. getWaitingTime() reset
+                # về 0 mỗi khi xe nhúc nhích, nên khi lane đang xả đèn xanh, xe đầu
+                # hàng (đã lăn bánh) có wait≈0 còn xe đuôi (còn đứng) mới là max thật.
+                # => front_car_wait <= max(all_wait): under-estimate có hệ thống, lớn
+                # nhất đúng lúc kẹt nặng. Thực tế ít ảnh hưởng vì cap bão hòa ở
+                # state (/100) và reward (FAIR_NORM=200) thường nuốt phần lệch này.
+                veh_ids = traci.lane.getLastStepVehicleIDs(lane_id)
+                if veh_ids:
+                    # So vị trí 2 đầu mảng để chọn đúng xe đầu hàng (position lớn hơn
+                    # = gần tâm ngã tư hơn), an toàn bất kể SUMO sort xuôi hay ngược.
+                    if len(veh_ids) > 1:
+                        pos_0 = traci.vehicle.getLanePosition(veh_ids[0])
+                        pos_last = traci.vehicle.getLanePosition(veh_ids[-1])
+                        front_car = veh_ids[-1] if pos_last > pos_0 else veh_ids[0]
+                    else:
+                        front_car = veh_ids[0]
+                        
+                    max_wait_time = max(max_wait_time, traci.vehicle.getWaitingTime(front_car))
+
+            queue_per_edge.append(edge_queue)
+            wait_per_edge.append(edge_wait)
 
         # Global Normalization — nhất quán mọi kịch bản
-        # Lấy GLOBAL max chia cho 4 hướng (chứ không chia cho 26 edges)
-        MAX_QUEUE_PER_DIR = self.GLOBAL_MAX_QUEUE / 4.0  # 150/4 = 37.5
-        MAX_WAIT_PER_DIR  = self.GLOBAL_MAX_WAIT  / 4.0  # 2000/4 = 500
-        queue_norm = [min(q / MAX_QUEUE_PER_DIR, 1.0) for q in queue_per_edge]
-        wait_norm  = [min(w / MAX_WAIT_PER_DIR,  1.0) for w in wait_per_edge]
+        # 30 xe luôn = 30/(150/4) = 0.8 bất kể kịch bản nào
+        MAX_QUEUE_PER_EDGE = self.GLOBAL_MAX_QUEUE / len(self.in_edges)  # 150/4 = 37.5
+        MAX_WAIT_PER_EDGE  = self.GLOBAL_MAX_WAIT  / len(self.in_edges)  # 2000/4 = 500
+        queue_norm = [min(q / MAX_QUEUE_PER_EDGE, 1.0) for q in queue_per_edge]
+        wait_norm  = [min(w / MAX_WAIT_PER_EDGE,  1.0) for w in wait_per_edge]
 
         # One-hot encoding cho pha (0: NS, 2: EW)
         phase_features = [1.0, 0.0] if self.current_phase == 0 else [0.0, 1.0]

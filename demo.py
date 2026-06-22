@@ -56,9 +56,8 @@ def run_gui_simulation(mode="ai", scenario="high"):
     
     while True:
         # Lấy thông tin hàng đợi để bình luận
-        from config import NORTH_EDGES, SOUTH_EDGES, EAST_EDGES, WEST_EDGES
-        edges_ns = NORTH_EDGES + SOUTH_EDGES
-        edges_ew = EAST_EDGES + WEST_EDGES
+        edges_ns = ["north_in", "south_in"]
+        edges_ew = ["east_in", "west_in"]
         q_ns = sum(traci.edge.getLastStepHaltingNumber(edge) for edge in edges_ns)
         q_ew = sum(traci.edge.getLastStepHaltingNumber(edge) for edge in edges_ew)
         
@@ -134,16 +133,18 @@ if __name__ == "__main__":
     
     while True:
         print("Vui lòng chọn kịch bản bạn muốn xem:")
-        print("1. Baseline - Đường Vắng   (~240 xe/h)")
-        print("2. Baseline - Trung Bình   (~600 xe/h)")
-        print("3. Baseline - Tắc Nghẽn   (~4000 xe/h)")
-        print("4. AI DQN   - Đường Vắng   (~240 xe/h)")
-        print("5. AI DQN   - Trung Bình   (~600 xe/h)")
-        print("6. AI DQN   - Tắc Nghẽn   (~4000 xe/h)  ← ẤN TƯỢNG NHẤT!")
-        print("7. Thoát")
-        
-        choice = input("\nNhập lựa chọn (1-7): ").strip()
-        
+        print("1. Baseline - Thấp Điểm    (~1200 xe/h)")
+        print("2. Baseline - Bình Thường  (~2400 xe/h)")
+        print("3. Baseline - Cao Điểm     (~3600 xe/h)")
+        print("4. AI DQN   - Thấp Điểm    (~1200 xe/h)")
+        print("5. AI DQN   - Bình Thường  (~2400 xe/h)")
+        print("6. AI DQN   - Cao Điểm     (~3600 xe/h)  ← ẤN TƯỢNG NHẤT!")
+        print("7. AI DQN   - Bất ĐX: NS nặng (~2040 xe/h)  ← DEMO THÍCH NGHI")
+        print("8. AI DQN   - Bất ĐX: EW nặng (~2040 xe/h)  ← DEMO THÍCH NGHI")
+        print("9. Thoát")
+
+        choice = input("\nNhập lựa chọn (1-9): ").strip()
+
         scenario_map = {
             '1': ("baseline", "low"),
             '2': ("baseline", "med"),
@@ -151,12 +152,14 @@ if __name__ == "__main__":
             '4': ("ai", "low"),
             '5': ("ai", "med"),
             '6': ("ai", "high"),
+            '7': ("ai", "asym_ns"),
+            '8': ("ai", "asym_ew"),
         }
-        
+
         if choice in scenario_map:
             mode, scenario = scenario_map[choice]
             run_gui_simulation(mode=mode, scenario=scenario)
-        elif choice == '7':
+        elif choice == '9':
             print("Tạm biệt!")
             break
         else:

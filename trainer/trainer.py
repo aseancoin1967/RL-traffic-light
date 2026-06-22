@@ -29,10 +29,12 @@ from config import SUMO_CONFIG, TRAIN_CONFIG, AGENT_CONFIG
 # --- Curriculum Learning Configuration ---
 
 # Bảng Curriculum: (from_ep, to_ep, scenarios, weights)
+# Phase 1: nền tảng trên demand đối xứng. Phase 2-3: thêm 2 kịch bản bất đối xứng
+# (asym_ns/asym_ew, dạng mirror) để agent học giữ xanh cho trục đông mà không lệch trục.
 CURRICULUM = [
-    (1,   150, ["low", "med"],         [0.40, 0.60]),        # Phase 1 — Nền tảng
-    (151, 350, ["low", "med", "high"], [0.10, 0.50, 0.40]),  # Phase 2 — Nâng cấp
-    (351, 500, ["low", "med", "high"], [0.05, 0.25, 0.70]),  # Phase 3 — Thành thạo
+    (1,   150, ["low", "med"],                                  [0.40, 0.60]),                    # Phase 1 — Nền tảng
+    (151, 350, ["low", "med", "high", "asym_ns", "asym_ew"],    [0.10, 0.35, 0.30, 0.125, 0.125]),  # Phase 2 — Nâng cấp
+    (351, 500, ["low", "med", "high", "asym_ns", "asym_ew"],    [0.05, 0.20, 0.40, 0.175, 0.175]),  # Phase 3 — Thành thạo
 ]
 
 # Tại điểm chuyển Phase: flush buffer và (tùy chọn) warm restart epsilon
@@ -108,7 +110,10 @@ class Trainer:
 
         best_reward = float('-inf')
         # Per-scenario best tracking — tránh bị chỉ lưu model của LOW
-        best_reward_per_scenario: dict = {"low": float('-inf'), "med": float('-inf'), "high": float('-inf')}
+        best_reward_per_scenario: dict = {
+            "low": float('-inf'), "med": float('-inf'), "high": float('-inf'),
+            "asym_ns": float('-inf'), "asym_ew": float('-inf'),
+        }
 
         print("=" * 60)
         print(f">> BAT DAU TRAINING -- {episodes} episodes")

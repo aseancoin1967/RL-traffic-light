@@ -33,7 +33,7 @@ import traci
 
 # --- Constants ---
 EVAL_EPISODES: int  = 5            # Số episode đánh giá mỗi kịch bản
-EVAL_SCENARIOS: List[str] = ["low", "med", "high"]  # 3 kịch bản
+EVAL_SCENARIOS: List[str] = ["low", "med", "high", "asym_ns", "asym_ew"]  # 5 kịch bản
 RESULTS_DIR: str    = "outputs"
 PLOTS_DIR: str      = os.path.join(RESULTS_DIR, "plots")
 LOGS_DIR: str       = os.path.join(RESULTS_DIR, "logs")
@@ -41,9 +41,11 @@ DEFAULT_MODEL: str  = os.path.join(MODEL_SAVE_DIR, "dqn_final.pth")
 
 # Nhãn thân thiện để hiển thị
 SCENARIO_LABELS = {
-    "low":  "Đường Vắng\n(~240 xe/h)",
-    "med":  "Trung Bình\n(~600 xe/h)",
-    "high": "Tắc Nghẽn\n(~1800 xe/h)",
+    "low":     "Thấp Điểm\n(~1200 xe/h)",
+    "med":     "Bình Thường\n(~2400 xe/h)",
+    "high":    "Cao Điểm\n(~3600 xe/h)",
+    "asym_ns": "Bất ĐX: NS nặng\n(~2040 xe/h)",
+    "asym_ew": "Bất ĐX: EW nặng\n(~2040 xe/h)",
 }
 
 # Fixed-Time Baseline: thời gian cố định mỗi pha (giây)
@@ -215,13 +217,13 @@ def save_results_csv(
             "baseline_reward", "baseline_wait", "baseline_throughput", "baseline_max_queue",
             "reward_improvement_pct", "wait_reduction_pct"
         ])
-        for sc in ["low", "med", "high"]:
+        for sc in EVAL_SCENARIOS:
             if sc not in dqn_results: continue
             dr, dw, dt, dq = dqn_results[sc]
             br, bw, bt, bq = baseline_results[sc]
             reward_imp = ((dr - br) / abs(br)) * 100 if br != 0 else 0
             wait_red   = ((bw - dw) / bw) * 100 if bw != 0 else 0
-            writer.writerow([sc, f"{dr:.3f}", f"{dw:.1f}", f"{dt:.1f}", f"{dq:.1f}", 
+            writer.writerow([sc, f"{dr:.3f}", f"{dw:.1f}", f"{dt:.1f}", f"{dq:.1f}",
                              f"{br:.3f}", f"{bw:.1f}", f"{bt:.1f}", f"{bq:.1f}",
                              f"{reward_imp:.1f}", f"{wait_red:.1f}"])
 
@@ -242,7 +244,7 @@ def print_summary(
     print(f"  {'Kich ban':<12} {'DQN Reward':>12} {'Base Reward':>12} "
           f"{'DQN Wait':>10} {'Base Wait':>10}")
     print(f"  {'-'*66}")
-    for sc in ["low", "med", "high"]:
+    for sc in EVAL_SCENARIOS:
         if sc not in dqn_results: continue
         dr, dw, dt, dq = dqn_results[sc]
         br, bw, bt, bq = baseline_results[sc]
