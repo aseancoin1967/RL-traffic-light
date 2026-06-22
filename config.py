@@ -84,8 +84,8 @@ TRAIN_CONFIG: dict = {
 # Agent Parameters  (state/action dims phải khớp với traffic_env.py)
 # ---------------------------------------------------------------
 #
-# State: 4 queue_norm + 4 wait_norm + 2 phase_one_hot + 1 duration_norm + 1 max_wait_norm + 2 emergency (NS/EW) = 14
-STATE_DIM: int       = 14
+# State: 4 queue_norm + 4 wait_norm + 2 phase_one_hot + 1 duration_norm + 1 max_wait_norm = 12
+STATE_DIM: int       = 12
 NUM_ACTIONS: int     = 2       # 0 = NS_green, 1 = EW_green (env tự chèn yellow)
 USE_DUELING: bool    = True    # Dueling DQN — tách V(s) + A(s,a), tốt hơn cho traffic
 
@@ -113,19 +113,17 @@ MIN_GREEN_TIME: int = 20
 # Reward Configuration (lean, bounded — xem env/reward.py)
 # ---------------------------------------------------------------
 # Tất cả trọng số/normalizer tập trung tại đây để dễ tinh chỉnh.
-# Biên reward xác định ≈ [-5.5, +0.5] với cấu hình mặc định dưới đây:
-#   base ∈ [-(W_QUEUE+W_QUEUE_SQ+W_WAIT+W_FAIR+W_EMERG), 0] = [-5.0, 0]
+# Biên reward xác định ≈ [-3.5, +0.5] với cấu hình mặc định dưới đây:
+#   base ∈ [-(W_QUEUE+W_QUEUE_SQ+W_WAIT+W_FAIR), 0] = [-3.0, 0]
 #   shaping ∈ [-W_SHAPE*GAMMA, +W_SHAPE] ≈ [-0.495, +0.5]
 REWARD_CONFIG: dict = {
     "W_QUEUE":    1.0,    # phạt tuyến tính hàng đợi (queue_norm đã cap ≤ 1)
     "W_QUEUE_SQ": 1.0,    # phạt bậc 2 (gridlock-fear), bounded vì queue_norm đã cap
     "W_WAIT":     0.5,    # phạt thời gian chờ tổng (wait_norm đã cap ≤ 1)
     "W_FAIR":     0.5,    # phạt fairness (xe chờ lâu nhất)
-    "W_EMERG":    2.0,    # phạt xe ưu tiên (nặng nhưng đã chặn biên)
     "W_SHAPE":    0.5,    # hệ số potential-based shaping
     "GAMMA":      0.99,   # discount cho shaping — khớp gamma của agent
     "FAIR_NORM":  200.0,  # ngưỡng max_wait → 1.0 (cao hơn 100 để 'đói' vẫn báo)
-    "EMERG_NORM": 100.0,  # ngưỡng tổng emergency_wait → phạt tối đa
 }
 
 

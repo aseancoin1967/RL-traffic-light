@@ -117,7 +117,7 @@ class TrafficEnv:
         self.last_queue_norm: float = 0.0  # Đã normalize (dùng trong reward)
 
         # State/Action dims
-        self.state_dim = STATE_DIM     # 10: 4 queue_norm + 4 wait_norm + 2 phase_one_hot
+        self.state_dim = STATE_DIM     # 12: 4 queue + 4 wait + 2 phase + 1 duration + 1 max_wait
         self.action_dim = NUM_ACTIONS  # 2 (0=NS_green, 1=EW_green)
 
         # Global Normalization — dùng giới hạn vật lý thực tế của ngã tư
@@ -135,7 +135,7 @@ class TrafficEnv:
                 Dùng trong Curriculum Training: mỗi episode gọi reset(scenario=chosen)
 
         Returns:
-            state (np.ndarray): Vector trạng thái ban đầu (10 phần tử).
+            state (np.ndarray): Vector trạng thái ban đầu (12 phần tử).
         """
         # Cập nhật kịch bản nếu được yêu cầu
         if scenario is not None and scenario in SUMO_SCENARIO_CONFIGS:
@@ -205,7 +205,7 @@ class TrafficEnv:
             action (int): 0 = NS_green, 1 = EW_green.
 
         Returns:
-            next_state (np.ndarray): Trạng thái mới (10 phần tử).
+            next_state (np.ndarray): Trạng thái mới (12 phần tử).
             reward (float): Phần thưởng.
             done (bool): True nếu simulation kết thúc.
         """
@@ -259,7 +259,6 @@ class TrafficEnv:
             wait_norm=wait_norm_total,
             last_queue_norm=self.last_queue_norm,
             max_wait_time=max_wait,
-            emergency_wait=getattr(self, 'last_emergency_wait', 0.0)
         )
         self.last_queue_norm = queue_norm_total
 
@@ -312,9 +311,6 @@ class TrafficEnv:
         wait_per_edge = []
         max_wait_time = 0.0
         total_wait = 0.0
-        emergency_ns = 0.0
-        emergency_ew = 0.0
-        emergency_wait_total = 0.0
 
         # Khắc phục POMDP: chia đều pending_vehicles cho các edge
         pending_vehicles = len(traci.simulation.getPendingVehicles())
@@ -336,23 +332,14 @@ class TrafficEnv:
                 total_queue += halting
                 total_wait += waiting
                 
-                # Trích xuất max_wait_time và emergency cho State Vector
+                # Trích xuất max_wait_time cho State Vector
                 veh_ids = traci.lane.getLastStepVehicleIDs(lane_id)
                 for veh_id in veh_ids:
                     veh_wait = traci.vehicle.getWaitingTime(veh_id)
                     max_wait_time = max(max_wait_time, veh_wait)
-                    if traci.vehicle.getTypeID(veh_id) == "emergency":
-                        # Cập nhật số lượng và tổng thời gian chờ của xe ưu tiên
-                        if edge in ["north_in", "south_in"]:
-                            emergency_ns += 1.0
-                        else:
-                            emergency_ew += 1.0
-                        emergency_wait_total += veh_wait
-                    
+
             queue_per_edge.append(edge_queue)
             wait_per_edge.append(edge_wait)
-            
-        self.last_emergency_wait = emergency_wait_total
 
         # Global Normalization — nhất quán mọi kịch bản
         # 30 xe luôn = 30/(150/4) = 0.8 bất kể kịch bản nào
@@ -367,13 +354,9 @@ class TrafficEnv:
         # Bổ sung 2 tham số bị thiếu (POMDP fix)
         duration_norm = min(self.current_phase_duration / 60.0, 1.0)
         max_wait_norm = min(max_wait_time / 100.0, 1.0)
-        
-        # Chuẩn hóa số lượng xe ưu tiên (giả sử tối đa 5 xe/hướng là 1.0)
-        em_ns_norm = min(emergency_ns / 5.0, 1.0)
-        em_ew_norm = min(emergency_ew / 5.0, 1.0)
 
-        # Nối thành mảng 1D: 4 queue + 4 wait + 2 phase + 1 duration + 1 max_wait + 2 emergency = 14 phần tử
-        state_vector = np.array(queue_norm + wait_norm + phase_features + [duration_norm, max_wait_norm, em_ns_norm, em_ew_norm], dtype=np.float32)
+        # Nối thành mảng 1D: 4 queue + 4 wait + 2 phase + 1 duration + 1 max_wait = 12 phần tử
+        state_vector = np.array(queue_norm + wait_norm + phase_features + [duration_norm, max_wait_norm], dtype=np.float32)
         return state_vector, total_queue, total_wait, max_wait_time
 
     def close(self) -> None:

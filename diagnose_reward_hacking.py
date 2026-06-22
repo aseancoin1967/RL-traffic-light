@@ -118,14 +118,13 @@ def collect_detailed_run(env: TrafficEnv, agent, label: str, is_baseline: bool =
         max_wait_norm_from_state = next_state[11] if len(next_state) > 11 else 0.0
         max_wait_time = max_wait_norm_from_state * 100.0  # Ước lượng
 
-        # Tái tạo reward components (v3): base = -(congestion + fairness + emergency)
+        # Tái tạo reward components (v3): base = -(congestion + fairness)
         congestion = (
             REWARD_CONFIG["W_QUEUE"] * queue_norm
             + REWARD_CONFIG["W_QUEUE_SQ"] * (queue_norm ** 2)
             + REWARD_CONFIG["W_WAIT"] * wait_norm
         )
         fairness = REWARD_CONFIG["W_FAIR"] * (min(max_wait_time / REWARD_CONFIG["FAIR_NORM"], 1.0) ** 2)
-        # emergency_wait không suy ra được từ state → ước lượng 0 trong diagnostic
         base_reward = -(congestion + fairness)
 
         # Potential-based shaping (KHÔNG clip): last_queue_norm − GAMMA*queue_norm

@@ -77,15 +77,11 @@ def run_gui_simulation(mode="ai", scenario="high"):
             if step_count % 5 == 0: # Cứ vài step in ra một lần để không bị trôi terminal
                 print(f"⏱ Giây {env.step_cnt}:")
                 print(f"   🚗 Hàng đợi: Bắc-Nam ({q_ns} xe), Đông-Tây ({q_ew} xe)")
-                
-                # Cảnh báo xe cứu thương (từ state vector index 12 và 13)
-                if len(state) >= 14 and (state[12] > 0 or state[13] > 0):
-                    print(f"   🚑 KHẨN CẤP: Có xe ưu tiên đang hú còi xin đường!")
 
                 if current_phase == target_phase:
                     print(f"   🤖 AI quyết định: GIỮ ĐÈN XANH hướng {phase_names[current_phase]} (Tiếp tục xả xe)")
                 else:
-                    print(f"   🚨 AI quyết định: ĐỔI ĐÈN sang hướng {phase_names[target_phase]} (Phát hiện ùn tắc/xe ưu tiên)")
+                    print(f"   🚨 AI quyết định: ĐỔI ĐÈN sang hướng {phase_names[target_phase]} (Phát hiện ùn tắc)")
                 print("-" * 40)
         
         # Action cho Baseline không quan trọng nếu TrafficEnv được thiết kế tự chạy fixed-time?
