@@ -56,8 +56,9 @@ def run_gui_simulation(mode="ai", scenario="high"):
     
     while True:
         # Lấy thông tin hàng đợi để bình luận
-        edges_ns = ["north_in", "south_in"]
-        edges_ew = ["east_in", "west_in"]
+        from config import NORTH_EDGES, SOUTH_EDGES, EAST_EDGES, WEST_EDGES
+        edges_ns = NORTH_EDGES + SOUTH_EDGES
+        edges_ew = EAST_EDGES + WEST_EDGES
         q_ns = sum(traci.edge.getLastStepHaltingNumber(edge) for edge in edges_ns)
         q_ew = sum(traci.edge.getLastStepHaltingNumber(edge) for edge in edges_ew)
         

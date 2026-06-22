@@ -317,36 +317,41 @@ class TrafficEnv:
         pending_per_edge = pending_vehicles / max(len(self.in_edges), 1)
         total_queue = float(pending_vehicles)
 
-        for edge in self.in_edges:
-            edge_queue = pending_per_edge
-            edge_wait = 0.0
-            for lane_idx in range(self.num_lanes):
-                lane_id = f"{edge}_{lane_idx}"
+        from config import NORTH_EDGES, SOUTH_EDGES, EAST_EDGES, WEST_EDGES
+        directions = [NORTH_EDGES, SOUTH_EDGES, EAST_EDGES, WEST_EDGES]
+        
+        for edges in directions:
+            dir_queue = 0.0
+            dir_wait = 0.0
+            for edge in edges:
+                if edge not in self.in_edges:
+                    continue
+                halting = traci.edge.getLastStepHaltingNumber(edge)
+                waiting = traci.edge.getWaitingTime(edge)
                 
-                # Truy vấn TraCI ĐÚNG 1 LẦN tại đây
-                halting = traci.lane.getLastStepHaltingNumber(lane_id)
-                waiting = traci.lane.getWaitingTime(lane_id)
+                dir_queue += halting
+                dir_wait += waiting
                 
-                edge_queue += halting
-                edge_wait += waiting
                 total_queue += halting
                 total_wait += waiting
                 
-                # Trích xuất max_wait_time cho State Vector
-                veh_ids = traci.lane.getLastStepVehicleIDs(lane_id)
+                veh_ids = traci.edge.getLastStepVehicleIDs(edge)
                 for veh_id in veh_ids:
                     veh_wait = traci.vehicle.getWaitingTime(veh_id)
                     max_wait_time = max(max_wait_time, veh_wait)
-
-            queue_per_edge.append(edge_queue)
-            wait_per_edge.append(edge_wait)
+                    
+            # Phân bổ xe pending đều cho 4 hướng
+            dir_queue += (pending_vehicles / 4.0)
+            
+            queue_per_edge.append(dir_queue)
+            wait_per_edge.append(dir_wait)
 
         # Global Normalization — nhất quán mọi kịch bản
-        # 30 xe luôn = 30/(150/4) = 0.8 bất kể kịch bản nào
-        MAX_QUEUE_PER_EDGE = self.GLOBAL_MAX_QUEUE / len(self.in_edges)  # 150/4 = 37.5
-        MAX_WAIT_PER_EDGE  = self.GLOBAL_MAX_WAIT  / len(self.in_edges)  # 2000/4 = 500
-        queue_norm = [min(q / MAX_QUEUE_PER_EDGE, 1.0) for q in queue_per_edge]
-        wait_norm  = [min(w / MAX_WAIT_PER_EDGE,  1.0) for w in wait_per_edge]
+        # Lấy GLOBAL max chia cho 4 hướng (chứ không chia cho 26 edges)
+        MAX_QUEUE_PER_DIR = self.GLOBAL_MAX_QUEUE / 4.0  # 150/4 = 37.5
+        MAX_WAIT_PER_DIR  = self.GLOBAL_MAX_WAIT  / 4.0  # 2000/4 = 500
+        queue_norm = [min(q / MAX_QUEUE_PER_DIR, 1.0) for q in queue_per_edge]
+        wait_norm  = [min(w / MAX_WAIT_PER_DIR,  1.0) for w in wait_per_edge]
 
         # One-hot encoding cho pha (0: NS, 2: EW)
         phase_features = [1.0, 0.0] if self.current_phase == 0 else [0.0, 1.0]

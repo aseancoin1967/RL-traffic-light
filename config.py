@@ -12,14 +12,21 @@ import numpy as np
 
 
 # ---------------------------------------------------------------
-# SUMO Configuration (Member 1's network info)
+# Environment Constraints (Dùng cho Normalization & Logging)
 # ---------------------------------------------------------------
+#
+# TLS ID thực tế trên bản đồ OSM
+TLS_ID: str = "cluster_1699294227_3511624461_4106979099_4106979100_#8more"
 
-# ID nút đèn giao thông tại ngã tư trung tâm
-TLS_ID: str = "J_center"
+# Danh sách các đoạn đường đi VÀO ngã tư (để đo queue/waiting time - lấy từ xa để đếm chính xác)
+NORTH_EDGES: list = ["955882981#0", "955882981#1", "955882981#2", "955882981#3"]
+SOUTH_EDGES: list = ["687216053#0", "687216053#1", "687216053#4", "687216053#5", "687216053#6", "687216053#8", "687216053#9", "687216053#11", "687216053#12", "687216053#13", "687216053#14", "687216053#15", "687216053#16"]
+EAST_EDGES: list  = ["397241053#1", "397241053#2", "397241053#3", "397241053#4", "397241053#5"]
+WEST_EDGES: list  = ["457742014#1", "457742014#2", "457742014#4", "457742014#5"]
 
-# Các edge đầu vào (4 hướng), mỗi edge có 3 làn (_0, _1, _2)
-IN_EDGES: list = ["north_in", "east_in", "south_in", "west_in"]
+# Biến gộp danh sách các đoạn đường
+ALL_INCOMING_EDGES: list = NORTH_EDGES + SOUTH_EDGES + EAST_EDGES + WEST_EDGES
+IN_EDGES: list = ALL_INCOMING_EDGES
 NUM_LANES_PER_EDGE: int = 3
 
 # Tất cả 12 làn vào ngã tư (dùng cho reward tính chính xác)
