@@ -22,17 +22,17 @@
     <route id="W_right" edges="west_in south_out"/>
 
     <!-- scenario: train_rand_10 -->
-    <flow id="f_NS_S_0" type="vietnam_traffic" route="NS_straight" begin="0" end="3600" probability="0.0500" departLane="best"/>
-    <flow id="f_NS_L_0" type="vietnam_traffic" route="N_left" begin="0" end="3600" probability="0.0167" departLane="best"/>
-    <flow id="f_NS_R_0" type="vietnam_traffic" route="N_right" begin="0" end="3600" probability="0.0167" departLane="best"/>
-    <flow id="f_SN_S_0" type="vietnam_traffic" route="SN_straight" begin="0" end="3600" probability="0.0500" departLane="best"/>
-    <flow id="f_SN_L_0" type="vietnam_traffic" route="S_left" begin="0" end="3600" probability="0.0167" departLane="best"/>
-    <flow id="f_SN_R_0" type="vietnam_traffic" route="S_right" begin="0" end="3600" probability="0.0167" departLane="best"/>
-    <flow id="f_EW_S_0" type="vietnam_traffic" route="EW_straight" begin="0" end="3600" probability="0.1000" departLane="best"/>
-    <flow id="f_EW_L_0" type="vietnam_traffic" route="E_left" begin="0" end="3600" probability="0.0333" departLane="best"/>
-    <flow id="f_EW_R_0" type="vietnam_traffic" route="E_right" begin="0" end="3600" probability="0.0333" departLane="best"/>
-    <flow id="f_WE_S_0" type="vietnam_traffic" route="WE_straight" begin="0" end="3600" probability="0.1000" departLane="best"/>
-    <flow id="f_WE_L_0" type="vietnam_traffic" route="W_left" begin="0" end="3600" probability="0.0333" departLane="best"/>
-    <flow id="f_WE_R_0" type="vietnam_traffic" route="W_right" begin="0" end="3600" probability="0.0333" departLane="best"/>
+    <flow id="f_NS_S_0" type="vietnam_traffic" route="NS_straight" begin="0" end="3600" probability="0.0583" departLane="best"/>
+    <flow id="f_NS_L_0" type="vietnam_traffic" route="N_left" begin="0" end="3600" probability="0.0125" departLane="best"/>
+    <flow id="f_NS_R_0" type="vietnam_traffic" route="N_right" begin="0" end="3600" probability="0.0125" departLane="best"/>
+    <flow id="f_SN_S_0" type="vietnam_traffic" route="SN_straight" begin="0" end="3600" probability="0.0583" departLane="best"/>
+    <flow id="f_SN_L_0" type="vietnam_traffic" route="S_left" begin="0" end="3600" probability="0.0125" departLane="best"/>
+    <flow id="f_SN_R_0" type="vietnam_traffic" route="S_right" begin="0" end="3600" probability="0.0125" departLane="best"/>
+    <flow id="f_EW_S_0" type="vietnam_traffic" route="EW_straight" begin="0" end="3600" probability="0.0292" departLane="best"/>
+    <flow id="f_EW_L_0" type="vietnam_traffic" route="E_left" begin="0" end="3600" probability="0.0063" departLane="best"/>
+    <flow id="f_EW_R_0" type="vietnam_traffic" route="E_right" begin="0" end="3600" probability="0.0063" departLane="best"/>
+    <flow id="f_WE_S_0" type="vietnam_traffic" route="WE_straight" begin="0" end="3600" probability="0.0292" departLane="best"/>
+    <flow id="f_WE_L_0" type="vietnam_traffic" route="W_left" begin="0" end="3600" probability="0.0063" departLane="best"/>
+    <flow id="f_WE_R_0" type="vietnam_traffic" route="W_right" begin="0" end="3600" probability="0.0063" departLane="best"/>
 
 </routes>
