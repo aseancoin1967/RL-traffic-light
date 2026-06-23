@@ -132,6 +132,8 @@ class TrafficEnv:
             "--log", "nul" if os.name == 'nt' else "/dev/null",  # Chặn hoàn toàn log của SUMO
             "--waiting-time-memory", "1000",
         ]
+        if self.use_gui:
+            cmd += ["--start", "--delay", "100"]
         if self.sumo_seed is not None:
             cmd += ["--seed", str(int(self.sumo_seed))]
         else:

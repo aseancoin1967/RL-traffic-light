@@ -1,167 +1,192 @@
+import argparse
 import os
 import sys
 import time
+
 import traci
 
-from config import MODEL_SAVE_DIR, STATE_DIM, NUM_ACTIONS, USE_DUELING, DEFAULT_SCENARIO
-from env.traffic_env import TrafficEnv
 from agent.dqn_agent import DQNAgent
+from config import MODEL_SAVE_DIR, NUM_ACTIONS, STATE_DIM, SUMO_SCENARIO_CONFIGS, USE_DUELING
+from env.traffic_env import TrafficEnv
+from evaluate import FixedTimeBaseline, MaxPressureBaseline
 
-# Đảm bảo in UTF-8 trên Windows
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-def run_gui_simulation(mode="ai", scenario="high"):
-    """
-    Chạy mô phỏng có Giao Diện (GUI). 
-    mode = 'baseline' hoặc 'ai'
-    """
-    print("="*60)
-    if mode == "baseline":
-        print("🚦 BẮT ĐẦU DEMO: HỆ THỐNG ĐÈN CỐ ĐỊNH (BASELINE - FIXED TIME)")
-    else:
-        print("🚦 BẮT ĐẦU DEMO: TRÍ TUỆ NHÂN TẠO (DUELING DQN)")
-    print("="*60)
-    
-    env = TrafficEnv(scenario=scenario, use_gui=True)
-    
-    agent = None
-    if mode == "ai":
-        # Dùng dqn_final.pth — model sau toàn bộ 500 ep Curriculum (Low+Med+High)
-        model_path = os.path.join(MODEL_SAVE_DIR, "dqn_final.pth")
-        if not os.path.exists(model_path):
-            # Fallback: thử dqn_ep500.pth (checkpoint cuối)
-            model_path = os.path.join(MODEL_SAVE_DIR, "dqn_ep500.pth")
-        if not os.path.exists(model_path):
-            print(f"[LỖI] Không tìm thấy model! Hãy train trước: python trainer/trainer.py --sumo")
-            return
-        
-        agent = DQNAgent(state_dim=STATE_DIM, num_actions=NUM_ACTIONS, use_dueling=USE_DUELING)
-        agent.load(model_path)
-        agent.epsilon = 0.0 # Tắt khám phá ngẫu nhiên
-        print(f"[OK] Đã load model: {os.path.basename(model_path)}")
-        
-    print("\n[MẸO]: Trên cửa sổ SUMO, bạn có thể chỉnh thanh 'Delay (ms)' lên khoảng 50-100 để xem xe chạy chậm lại.")
-    print("👉 HÃY NHẤN NÚT PLAY (MŨI TÊN XANH LÁ) TRÊN PHẦN MỀM SUMO ĐỂ BẮT ĐẦU!\n")
 
-    state = env.reset()
-    ep_reward = 0.0
-    ep_wait = 0.0
-    ep_throughput = 0
-    step_count = 0
-    
-    # Từ điển dịch pha đèn
-    phase_names = {0: "Bắc-Nam", 1: "Đông-Tây"}
-    
-    while True:
-        # Lấy thông tin hàng đợi để bình luận
-        edges_ns = ["north_in", "south_in"]
-        edges_ew = ["east_in", "west_in"]
-        q_ns = sum(traci.edge.getLastStepHaltingNumber(edge) for edge in edges_ns)
-        q_ew = sum(traci.edge.getLastStepHaltingNumber(edge) for edge in edges_ew)
-        
-        if mode == "baseline":
-            # Chạy baseline fixed-time (giả lập giống bên evaluate.py)
-            # Hàm step sẽ tự động đếm step_cnt và chạy logic cố định
-            pass 
+TEST_SCENARIOS = ["test_reversal", "test_burst", "test_peak"]
+
+
+def default_model_path():
+    candidates = [
+        os.path.join(MODEL_SAVE_DIR, "w010", "dqn_final.pth"),
+        os.path.join(MODEL_SAVE_DIR, "w010_pool_s1", "dqn_final.pth"),
+        os.path.join(MODEL_SAVE_DIR, "w020", "dqn_final.pth"),
+        os.path.join(MODEL_SAVE_DIR, "dqn_final.pth"),
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[-1]
+
+
+def load_dqn(path):
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Model not found: {path}")
+    agent = DQNAgent(state_dim=STATE_DIM, num_actions=NUM_ACTIONS, use_dueling=USE_DUELING)
+    agent.load(path)
+    agent.epsilon = 0.0
+    return agent
+
+
+def build_controller(controller, env, model_path):
+    if controller == "dqn":
+        return load_dqn(model_path), True
+    if controller == "maxpress":
+        return MaxPressureBaseline(action_steps=getattr(env, "action_steps", 10)), False
+    if controller == "fixed30":
+        return FixedTimeBaseline(green_time=30, action_steps=getattr(env, "action_steps", 10)), False
+    raise ValueError(f"Unknown controller: {controller}")
+
+
+def axis_queues():
+    q_ns = sum(traci.edge.getLastStepHaltingNumber(e) for e in ["north_in", "south_in"])
+    q_ew = sum(traci.edge.getLastStepHaltingNumber(e) for e in ["east_in", "west_in"])
+    return q_ns, q_ew
+
+
+def run_demo(controller, scenario, model_path, seed=None, delay=0.01, max_steps=3600):
+    if scenario not in TEST_SCENARIOS:
+        raise ValueError(f"demo.py chỉ dùng test scenarios: {', '.join(TEST_SCENARIOS)}")
+    if scenario not in SUMO_SCENARIO_CONFIGS:
+        raise ValueError(f"Scenario '{scenario}' chưa được đăng ký trong config.py")
+
+    env = TrafficEnv(scenario=scenario, use_gui=True, sumo_seed=seed, max_steps=max_steps)
+    ctrl, is_dqn = build_controller(controller, env, model_path)
+    state = env.reset(scenario=scenario, sumo_seed=seed)
+
+    print("=" * 72)
+    print(f"DEMO | controller={controller} | scenario={scenario} | seed={seed}")
+    if controller == "dqn":
+        print(f"model={model_path}")
+    print("=" * 72)
+    print("SUMO GUI is controlled by this Python script. Watch the terminal + GUI.\n")
+
+    reward_sum = 0.0
+    wait_sum = 0.0
+    throughput = 0
+    max_queue = 0.0
+    switches = 0
+    steps = 0
+    done = False
+
+    while not done:
+        if is_dqn:
+            action = ctrl.select_action(state, evaluate=True, action_mask=env.get_action_mask())
         else:
-            # Chạy AI — enforce Min-Green qua action mask
-            action_mask = env.get_action_mask() if hasattr(env, "get_action_mask") else None
-            action = agent.select_action(state, evaluate=True, action_mask=action_mask)
-            
-            # Bình luận trực tiếp (Live Commentary)
-            current_phase = env.current_phase
-            target_phase = action
-            
-            if step_count % 5 == 0: # Cứ vài step in ra một lần để không bị trôi terminal
-                print(f"⏱ Giây {env.step_cnt}:")
-                print(f"   🚗 Hàng đợi: Bắc-Nam ({q_ns} xe), Đông-Tây ({q_ew} xe)")
+            action = ctrl.select_action(state, evaluate=True)
 
-                if current_phase == target_phase:
-                    print(f"   🤖 AI quyết định: GIỮ ĐÈN XANH hướng {phase_names[current_phase]} (Tiếp tục xả xe)")
-                else:
-                    print(f"   🚨 AI quyết định: ĐỔI ĐÈN sang hướng {phase_names[target_phase]} (Phát hiện ùn tắc)")
-                print("-" * 40)
-        
-        # Action cho Baseline không quan trọng nếu TrafficEnv được thiết kế tự chạy fixed-time?
-        # Tuy nhiên TrafficEnv của ta cần gọi env.step(action)
-        # Trong evaluate.py, baseline dùng một logic fixed-time riêng. 
-        # Để chạy Baseline trên GUI, ta sẽ nhúng logic đó vào đây:
-        
-        if mode == "baseline":
-            # Logic cố định: Xanh 30s, Vàng 3s
-            cycle_time = env.step_cnt % 66 
-            if cycle_time < 30:
-                action = 0 # NS Xanh
-            elif cycle_time < 33:
-                action = 0 # Đang vàng NS
-            elif cycle_time < 63:
-                action = 1 # EW Xanh
-            else:
-                action = 1 # Đang vàng EW
-                
-            if step_count % 10 == 0:
-                print(f"⏱ Giây {env.step_cnt} (Hệ thống Cố Định): Đang đếm lùi theo chu kỳ...")
-                print(f"   🚗 Hàng đợi ùn tắc: Bắc-Nam ({q_ns} xe), Đông-Tây ({q_ew} xe)")
-                print("-" * 40)
-        
-        # Thực thi mô phỏng
-        next_state, reward, done = env.step(action)
-        ep_reward += reward
-        info = getattr(env, "last_info", {})
-        ep_wait += float(info.get("avg_waiting_time", 0.0))
-        ep_throughput += info.get("step_arrived", 0)
-        
-        state = next_state
-        step_count += 1
-        
-        # Chạy chậm một chút nếu muốn terminal đồng bộ với GUI
-        time.sleep(0.01)
-        
-        if done:
-            break
-            
-    avg_wait = ep_wait / max(step_count, 1)
-    print(f"\n🎉 XONG KỊCH BẢN '{mode.upper()}'!")
-    print(f"📊 Kết quả: Reward = {ep_reward:.2f} | Thời gian chờ TB = {avg_wait:.1f}s | Tổng xe đi qua = {ep_throughput} xe")
-    print("Đóng môi trường...\n")
+        if steps % 5 == 0:
+            q_ns, q_ew = axis_queues()
+            phase = "NS" if action == 0 else "EW"
+            print(f"t={env.step_cnt:4d}s | qNS={q_ns:3d} qEW={q_ew:3d} | action={phase}")
+
+        state, reward, done = env.step(action)
+        info = env.last_info
+        reward_sum += reward
+        wait_sum += float(info.get("avg_waiting_time", 0.0))
+        throughput += int(info.get("step_arrived", 0))
+        max_queue = max(max_queue, float(info.get("total_queue", 0.0)))
+        switches += int(bool(info.get("is_switched", False)))
+        steps += 1
+        time.sleep(delay)
+
     env.close()
+    avg_wait = wait_sum / max(steps, 1)
+    switch_rate = switches / max(steps, 1) * 100
+    print("\nDONE")
+    print(
+        f"reward={reward_sum:.2f} | wait={avg_wait:.2f}s | "
+        f"throughput={throughput} | max_queue={max_queue:.0f} | switch={switch_rate:.1f}%"
+    )
 
-if __name__ == "__main__":
-    print("CHÀO MỪNG ĐẾN VỚI HỆ THỐNG DEMO BẢO VỆ ĐỒ ÁN!\n")
-    
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="SUMO GUI demo for held-out test scenarios.")
+    parser.add_argument("--scenario", choices=TEST_SCENARIOS, default="test_reversal")
+    parser.add_argument("--controller", choices=["dqn", "maxpress", "fixed30"], default="dqn")
+    parser.add_argument("--model", default=default_model_path())
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--delay", type=float, default=0.01)
+    parser.add_argument("--max-steps", type=int, default=3600)
+    parser.add_argument("--no-menu", action="store_true", help="Run directly from CLI args.")
+    return parser.parse_args()
+
+
+def menu(args):
+    controller = args.controller
+    model_path = args.model
+
     while True:
-        print("Vui lòng chọn kịch bản bạn muốn xem:")
-        print("1. Baseline - Thấp Điểm    (~1200 xe/h)")
-        print("2. Baseline - Bình Thường  (~2400 xe/h)")
-        print("3. Baseline - Cao Điểm     (~3600 xe/h)")
-        print("4. AI DQN   - Thấp Điểm    (~1200 xe/h)")
-        print("5. AI DQN   - Bình Thường  (~2400 xe/h)")
-        print("6. AI DQN   - Cao Điểm     (~3600 xe/h)  ← ẤN TƯỢNG NHẤT!")
-        print("7. AI DQN   - Bất ĐX: NS nặng (~2040 xe/h)  ← DEMO THÍCH NGHI")
-        print("8. AI DQN   - Bất ĐX: EW nặng (~2040 xe/h)  ← DEMO THÍCH NGHI")
-        print("9. Thoát")
+        print("\n" + "=" * 64)
+        print("SUMO TEST DEMO")
+        print(f"Controller: {controller}")
+        if controller == "dqn":
+            print(f"Model     : {model_path}")
+        print("=" * 64)
+        print("1. test_reversal - demand dao chieu NS -> EW")
+        print("2. test_burst    - spike/burst bat ngo")
+        print("3. test_peak     - gio cao diem tang roi giam")
+        print("4. Doi controller")
+        print("5. Thoat")
 
-        choice = input("\nNhập lựa chọn (1-9): ").strip()
-
+        choice = input("Chon (1-5): ").strip()
         scenario_map = {
-            '1': ("baseline", "low"),
-            '2': ("baseline", "med"),
-            '3': ("baseline", "high"),
-            '4': ("ai", "low"),
-            '5': ("ai", "med"),
-            '6': ("ai", "high"),
-            '7': ("ai", "asym_ns"),
-            '8': ("ai", "asym_ew"),
+            "1": "test_reversal",
+            "2": "test_burst",
+            "3": "test_peak",
         }
 
         if choice in scenario_map:
-            mode, scenario = scenario_map[choice]
-            run_gui_simulation(mode=mode, scenario=scenario)
-        elif choice == '9':
-            print("Tạm biệt!")
+            run_demo(
+                controller=controller,
+                scenario=scenario_map[choice],
+                model_path=model_path,
+                seed=args.seed,
+                delay=args.delay,
+                max_steps=args.max_steps,
+            )
+        elif choice == "4":
+            print("\n1. DQN")
+            print("2. MaxPressure")
+            print("3. Fixed30")
+            c = input("Chon controller (1-3): ").strip()
+            if c == "1":
+                controller = "dqn"
+            elif c == "2":
+                controller = "maxpress"
+            elif c == "3":
+                controller = "fixed30"
+            else:
+                print("Lua chon khong hop le.")
+        elif choice == "5":
             break
         else:
-            print("Lựa chọn không hợp lệ, vui lòng thử lại!\n")
+            print("Lua chon khong hop le.")
 
+
+if __name__ == "__main__":
+    args = parse_args()
+    if args.no_menu:
+        run_demo(
+            controller=args.controller,
+            scenario=args.scenario,
+            model_path=args.model,
+            seed=args.seed,
+            delay=args.delay,
+            max_steps=args.max_steps,
+        )
+    else:
+        menu(args)

@@ -1,256 +1,312 @@
-import streamlit as st
+import glob
+import os
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import os
+import streamlit as st
 
-# Cấu hình trang
-st.set_page_config(page_title="AI Traffic Control Dashboard", page_icon="🚦", layout="wide")
 
-# Tiêu đề chính
-st.title("🚦 Báo Cáo Kết Quả Huấn Luyện AI Điều Khiển Đèn Giao Thông")
-st.markdown("**Nhóm 14** - Bài Tập Lớn Cơ Sở Trí Tuệ Nhân Tạo (AIT2004)")
-st.markdown("---")
+PARETO_LOG_PATH = "outputs/logs/pareto_results.csv"
+LEGACY_EVAL_LOG_PATH = "outputs/logs/evaluation_results.csv"
+TRAIN_LOG_GLOB = "outputs/logs/train*.csv"
 
-# Đường dẫn file
-TRAIN_LOG_PATH = "outputs/logs/train_log.csv"
-EVAL_LOG_PATH  = "outputs/logs/evaluation_results.csv"
+SCENARIO_LABELS = {
+    "test_reversal": "Unseen reversal",
+    "test_burst": "Unseen burst",
+    "test_peak": "Unseen peak",
+    "high": "High saturated",
+    "low": "Low",
+    "med": "Medium",
+    "asym_ns": "Asym NS",
+    "asym_ew": "Asym EW",
+}
 
-# Màu sắc theo kịch bản
-SCENARIO_COLORS = {"low": "#00CC96", "med": "#FFA15A", "high": "#EF553B"}
-SCENARIO_LABELS = {"low": "Đường Vắng (~240 xe/h)", "med": "Trung Bình (~600 xe/h)", "high": "Tắc Nghẽn (~1800 xe/h)"}
 
-@st.cache_data
-def load_data(path):
+def load_csv(path):
     if os.path.exists(path):
         return pd.read_csv(path)
     return None
 
-# --- TABS ---
-tab1, tab2 = st.tabs(["📊 Đánh Giá & So Sánh (Evaluation)", "📈 Quá Trình Huấn Luyện (Training)"])
 
-# ============================================================
-# TAB 1 — EVALUATION (Grouped Bar Chart đa kịch bản)
-# ============================================================
-with tab1:
-    st.header("Kết Quả So Sánh: Dueling DQN vs Baseline (Fixed-Time)")
-    eval_df = load_data(EVAL_LOG_PATH)
+def is_dqn_controller(name):
+    return not (name.startswith("Fixed") or name == "MaxPress")
 
-    if eval_df is not None:
-        # Kiểm tra xem file có cột 'scenario' không (format mới multi-scenario)
-        if "scenario" in eval_df.columns:
-            scenarios = eval_df["scenario"].tolist()
 
-            # --- METRIC CARDS tổng hợp ---
-            avg_wait_dqn  = eval_df["dqn_wait"].mean()
-            avg_wait_base = eval_df["baseline_wait"].mean()
-            avg_rew_dqn   = eval_df["dqn_reward"].mean()
-            avg_rew_base  = eval_df["baseline_reward"].mean()
-            wait_reduction   = ((avg_wait_base - avg_wait_dqn) / avg_wait_base * 100) if avg_wait_base != 0 else 0
-            reward_improvement = ((avg_rew_dqn - avg_rew_base) / abs(avg_rew_base) * 100) if avg_rew_base != 0 else 0
+def scenario_label(name):
+    return SCENARIO_LABELS.get(name, name)
 
-            col1, col2 = st.columns(2)
-            with col1:
-                st.metric("🏆 Cải thiện Reward (Trung bình)", f"{avg_rew_dqn:.3f}",
-                          delta=f"+{reward_improvement:.1f}% so với Baseline")
-            with col2:
-                st.metric("⏱ Giảm Thời Gian Chờ (Trung bình)", f"{avg_wait_dqn:.0f}s",
-                          delta=f"-{wait_reduction:.1f}% so với Baseline", delta_color="inverse")
-                          
-            # --- HIGH SCENARIO SPECIFIC METRICS ---
-            st.markdown("### 🛑 Kịch bản Tắc Nghẽn (HIGH - 4000 xe/h)")
-            high_df = eval_df[eval_df["scenario"] == "high"]
-            if not high_df.empty:
-                high_thru_dqn = float(high_df["dqn_throughput"].iloc[0])
-                high_thru_base = float(high_df["baseline_throughput"].iloc[0])
-                high_maxq_dqn = float(high_df["dqn_max_queue"].iloc[0])
-                high_maxq_base = float(high_df["baseline_max_queue"].iloc[0])
-                
-                thru_diff = high_thru_dqn - high_thru_base
-                maxq_diff = high_maxq_base - high_maxq_dqn
-                
-                col3, col4 = st.columns(2)
-                with col3:
-                    st.metric("🚗 Throughput (Số xe thoát được)", f"{int(high_thru_dqn)} xe",
-                              delta=f"{'+' if thru_diff >= 0 else ''}{int(thru_diff)} xe so với Baseline")
-                with col4:
-                    st.metric("🛣️ Max Queue (Hàng đợi lớn nhất)", f"{int(high_maxq_dqn)} xe",
-                              delta=f"-{int(maxq_diff)} xe so với Baseline", delta_color="inverse")
-            
-            # --- Embed Queue History Plot ---
-            plot_path = "outputs/plots/queue_over_time_high.png"
-            if os.path.exists(plot_path):
-                st.image(plot_path, caption="Tiến trình xả hàng đợi tại kịch bản High", use_container_width=True)
 
-            st.markdown("<br>", unsafe_allow_html=True)
+def format_mean_std(row, metric, decimals=1):
+    mean = row.get(f"{metric}_mean")
+    std = row.get(f"{metric}_std")
+    if pd.isna(mean):
+        return "-"
+    if pd.isna(std):
+        return f"{mean:.{decimals}f}"
+    return f"{mean:.{decimals}f} +/- {std:.{decimals}f}"
 
-            # --- GROUPED BAR CHART: Reward theo kịch bản ---
-            st.subheader("So Sánh Reward theo Kịch Bản (Cao hơn là tốt hơn)")
-            fig_r = go.Figure()
-            fig_r.add_trace(go.Bar(
-                name="Dueling DQN (AI)", x=scenarios,
-                y=eval_df["dqn_reward"].tolist(),
-                marker_color="#00CC96",
-                text=[f"{v:.3f}" for v in eval_df["dqn_reward"]],
-                textposition="outside"
-            ))
-            fig_r.add_trace(go.Bar(
-                name="Baseline (Cố định 30s)", x=scenarios,
-                y=eval_df["baseline_reward"].tolist(),
-                marker_color="#EF553B",
-                text=[f"{v:.3f}" for v in eval_df["baseline_reward"]],
-                textposition="outside"
-            ))
-            fig_r.update_layout(
-                barmode="group", template="plotly_dark",
-                xaxis_title="Kịch bản", yaxis_title="Avg Reward (normalized)",
-                legend=dict(orientation="h", y=1.12),
-                height=420
+
+def build_selected_summary(df, selected_controller):
+    dqn = df[df["controller"] == selected_controller].copy()
+    maxp = df[df["controller"] == "MaxPress"].copy()
+    if dqn.empty or maxp.empty:
+        return pd.DataFrame()
+
+    merged = dqn.merge(maxp, on="scenario", suffixes=("_dqn", "_maxp"))
+    rows = []
+    for _, r in merged.iterrows():
+        throughput_ratio = (
+            r["throughput_mean_dqn"] / r["throughput_mean_maxp"] * 100
+            if r["throughput_mean_maxp"] else 0.0
+        )
+        wait_delta = r["wait_mean_dqn"] - r["wait_mean_maxp"]
+        pass_gate = (
+            throughput_ratio >= 95.0
+            and r["wait_mean_dqn"] <= r["wait_mean_maxp"]
+            and r["pending_end_mean_dqn"] <= r["pending_end_mean_maxp"] + 1e-9
+        )
+        rows.append({
+            "scenario": scenario_label(r["scenario"]),
+            "throughput": f"{r['throughput_mean_dqn']:.0f}",
+            "maxpress_throughput": f"{r['throughput_mean_maxp']:.0f}",
+            "throughput_vs_maxpress": f"{throughput_ratio:.1f}%",
+            "wait": f"{r['wait_mean_dqn']:.2f}s",
+            "maxpress_wait": f"{r['wait_mean_maxp']:.2f}s",
+            "wait_delta": f"{wait_delta:+.2f}s",
+            "pending": f"{r['pending_end_mean_dqn']:.0f}",
+            "gate": "PASS" if pass_gate else "CHECK",
+        })
+    return pd.DataFrame(rows)
+
+
+st.set_page_config(
+    page_title="Traffic RL Pareto Dashboard",
+    layout="wide",
+)
+
+st.title("Traffic Signal RL - Pareto Dashboard")
+st.caption("Main view for eval_pareto.py: DQN variants vs Fixed20/30/40 and MaxPressure.")
+
+tab_eval, tab_train, tab_legacy = st.tabs([
+    "Pareto evaluation",
+    "Training logs",
+    "Legacy evaluation",
+])
+
+with tab_eval:
+    pareto_df = load_csv(PARETO_LOG_PATH)
+    if pareto_df is None:
+        st.warning(f"No Pareto CSV found at `{PARETO_LOG_PATH}`.")
+        st.code(
+            ".\\venv\\Scripts\\python.exe eval_pareto.py --mode pareto "
+            "--seeds 0 1 2 3 4 "
+            "--scenarios test_reversal test_burst test_peak high "
+            "--models w0=outputs/models/dqn_final.pth w010=outputs/models/w010/dqn_final.pth",
+            language="powershell",
+        )
+    else:
+        pareto_df["scenario_label"] = pareto_df["scenario"].map(scenario_label)
+        pareto_df["controller_type"] = pareto_df["controller"].apply(
+            lambda c: "DQN" if is_dqn_controller(c) else "Baseline"
+        )
+
+        dqn_controllers = [c for c in pareto_df["controller"].unique() if is_dqn_controller(c)]
+        scenarios = list(pareto_df["scenario"].unique())
+
+        left, right = st.columns([1, 1])
+        with left:
+            selected_controller = st.selectbox(
+                "DQN model",
+                dqn_controllers,
+                index=0 if dqn_controllers else None,
             )
-            st.plotly_chart(fig_r, width="stretch")
-
-            # --- GROUPED BAR CHART: Waiting Time theo kịch bản ---
-            st.subheader("So Sánh Thời Gian Chờ theo Kịch Bản (Thấp hơn là tốt hơn)")
-            fig_w = go.Figure()
-            fig_w.add_trace(go.Bar(
-                name="Dueling DQN (AI)", x=scenarios,
-                y=eval_df["dqn_wait"].tolist(),
-                marker_color="#636EFA",
-                text=[f"{v:.0f}s" for v in eval_df["dqn_wait"]],
-                textposition="outside"
-            ))
-            fig_w.add_trace(go.Bar(
-                name="Baseline (Cố định 30s)", x=scenarios,
-                y=eval_df["baseline_wait"].tolist(),
-                marker_color="#FFA15A",
-                text=[f"{v:.0f}s" for v in eval_df["baseline_wait"]],
-                textposition="outside"
-            ))
-            fig_w.update_layout(
-                barmode="group", template="plotly_dark",
-                xaxis_title="Kịch bản", yaxis_title="Avg Waiting Time (giây)",
-                legend=dict(orientation="h", y=1.12),
-                height=420
+        with right:
+            selected_scenario = st.selectbox(
+                "Pareto scenario",
+                scenarios,
+                format_func=scenario_label,
             )
-            st.plotly_chart(fig_w, width="stretch")
 
-            # --- BẢNG CHI TIẾT ---
-            st.subheader("Bảng So Sánh Chi Tiết")
-            display_df = eval_df.copy()
-            if "dqn_throughput" in display_df.columns:
-                display_df.columns = ["Kịch bản", "DQN Reward", "DQN Wait (s)", "DQN Thru", "DQN MaxQ",
-                                       "Base Reward", "Base Wait (s)", "Base Thru", "Base MaxQ",
-                                       "Cải thiện Reward (%)", "Giảm Wait (%)"]
-            else:
-                display_df.columns = ["Kịch bản", "DQN Reward", "DQN Wait (s)",
-                                       "Base Reward", "Base Wait (s)",
-                                       "Cải thiện Reward (%)", "Giảm Wait (%)"]
-            st.dataframe(display_df, width="stretch")
+        if dqn_controllers:
+            summary_df = build_selected_summary(pareto_df, selected_controller)
+            st.subheader("Pre-registered gate vs MaxPressure")
+            st.caption(
+                "PASS means throughput >= 95% of MaxPressure, wait <= MaxPressure, "
+                "and pending_end is not higher."
+            )
+            st.dataframe(summary_df, width="stretch", hide_index=True)
 
+            metric_row = pareto_df[
+                (pareto_df["controller"] == selected_controller)
+                & (pareto_df["scenario"] == selected_scenario)
+            ]
+            maxp_row = pareto_df[
+                (pareto_df["controller"] == "MaxPress")
+                & (pareto_df["scenario"] == selected_scenario)
+            ]
+            if not metric_row.empty and not maxp_row.empty:
+                d = metric_row.iloc[0]
+                m = maxp_row.iloc[0]
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric(
+                    "Throughput",
+                    f"{d['throughput_mean']:.0f}",
+                    f"{d['throughput_mean'] - m['throughput_mean']:+.0f} vs MaxPress",
+                )
+                c2.metric(
+                    "Wait",
+                    f"{d['wait_mean']:.2f}s",
+                    f"{d['wait_mean'] - m['wait_mean']:+.2f}s vs MaxPress",
+                    delta_color="inverse",
+                )
+                c3.metric(
+                    "Switch rate",
+                    f"{d['switch_rate_mean']:.1f}%",
+                    f"{d['switch_rate_mean'] - m['switch_rate_mean']:+.1f} pp",
+                    delta_color="inverse",
+                )
+                c4.metric(
+                    "Max queue",
+                    f"{d['max_queue_mean']:.0f}",
+                    f"{d['max_queue_mean'] - m['max_queue_mean']:+.0f} vs MaxPress",
+                    delta_color="inverse",
+                )
+
+        st.subheader("Pareto frontier")
+        scenario_df = pareto_df[pareto_df["scenario"] == selected_scenario].copy()
+        fig = px.scatter(
+            scenario_df,
+            x="wait_mean",
+            y="throughput_mean",
+            color="controller",
+            symbol="controller_type",
+            size="max_queue_mean",
+            hover_data=[
+                "throughput_std",
+                "wait_std",
+                "switch_rate_mean",
+                "avg_phase_mean",
+                "pending_end_mean",
+            ],
+            labels={
+                "wait_mean": "Average wait (s, lower is better)",
+                "throughput_mean": "Throughput (higher is better)",
+                "max_queue_mean": "Max queue",
+            },
+            height=520,
+        )
+        fig.update_traces(marker=dict(line=dict(width=1, color="white")))
+        fig.update_layout(template="plotly_white")
+        st.plotly_chart(fig, width="stretch")
+
+        st.subheader("Throughput and wait by scenario")
+        if dqn_controllers:
+            controllers_to_compare = [
+                selected_controller,
+                "MaxPress",
+                "Fixed20",
+                "Fixed30",
+                "Fixed40",
+            ]
         else:
-            # Format cũ (1 kịch bản) — backward compatible
-            avg_dqn_r = eval_df["dqn_reward"].mean()
-            avg_dqn_w = eval_df["dqn_wait"].mean()
-            avg_base_r = eval_df["baseline_reward"].mean()
-            avg_base_w = eval_df["baseline_wait"].mean()
-            st.metric("DQN Reward", f"{avg_dqn_r:.2f}")
-            st.metric("DQN Wait", f"{avg_dqn_w:.1f}s")
-            with st.expander("Xem chi tiết"):
-                st.dataframe(eval_df, width="stretch")
+            controllers_to_compare = ["MaxPress", "Fixed20", "Fixed30", "Fixed40"]
+        compare_df = pareto_df[pareto_df["controller"].isin(controllers_to_compare)].copy()
+        compare_df["scenario_label"] = compare_df["scenario"].map(scenario_label)
+
+        fig2 = go.Figure()
+        for ctrl in controllers_to_compare:
+            sub = compare_df[compare_df["controller"] == ctrl]
+            fig2.add_trace(go.Bar(
+                name=f"{ctrl} throughput",
+                x=sub["scenario_label"],
+                y=sub["throughput_mean"],
+            ))
+        fig2.update_layout(
+            barmode="group",
+            height=390,
+            yaxis_title="Throughput",
+            template="plotly_white",
+        )
+        st.plotly_chart(fig2, width="stretch")
+
+        fig3 = go.Figure()
+        for ctrl in controllers_to_compare:
+            sub = compare_df[compare_df["controller"] == ctrl]
+            fig3.add_trace(go.Bar(
+                name=f"{ctrl} wait",
+                x=sub["scenario_label"],
+                y=sub["wait_mean"],
+            ))
+        fig3.update_layout(
+            barmode="group",
+            height=390,
+            yaxis_title="Average wait (s)",
+            template="plotly_white",
+        )
+        st.plotly_chart(fig3, width="stretch")
+
+        with st.expander("Raw Pareto CSV"):
+            st.dataframe(pareto_df, width="stretch")
+
+with tab_train:
+    train_logs = sorted(glob.glob(TRAIN_LOG_GLOB))
+    if not train_logs:
+        st.warning("No training logs found under `outputs/logs/train*.csv`.")
     else:
-        st.warning(f"Chưa có dữ liệu đánh giá tại: `{EVAL_LOG_PATH}`")
-        st.info("Sau khi train xong, hãy chạy: `python evaluate.py --sumo`")
+        labels = [os.path.basename(p) for p in train_logs]
+        selected_log = st.selectbox("Training log", train_logs, format_func=os.path.basename)
+        train_df = load_csv(selected_log)
+        st.caption(f"Loaded `{selected_log}`")
 
-# ============================================================
-# TAB 2 — TRAINING (Reward + Loss + Epsilon, tô màu theo Scenario)
-# ============================================================
-with tab2:
-    st.header("Quá Trình Học Của Mô Hình (Curriculum Training)")
-    train_df = load_data(TRAIN_LOG_PATH)
+        if train_df is not None:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Episodes", f"{len(train_df)}")
+            if "Total_Reward" in train_df:
+                c2.metric("Last reward", f"{train_df['Total_Reward'].iloc[-1]:.2f}")
+            if "Average_Waiting_Time" in train_df:
+                c3.metric("Last avg wait", f"{train_df['Average_Waiting_Time'].iloc[-1]:.2f}s")
 
-    if train_df is not None:
-        window_size = st.slider("Độ làm mịn biểu đồ (Rolling Window):", 1, 50, 10)
+            smooth = st.slider("Rolling window", 1, 50, 10)
+            plot_df = train_df.copy()
+            if "Total_Reward" in plot_df:
+                plot_df["Reward_Smooth"] = plot_df["Total_Reward"].rolling(smooth).mean()
+                fig_r = px.line(
+                    plot_df,
+                    x="Episode",
+                    y=["Total_Reward", "Reward_Smooth"],
+                    title="Reward during training",
+                    height=360,
+                )
+                st.plotly_chart(fig_r, width="stretch")
 
-        has_scenario = "Scenario" in train_df.columns
+            if "Average_Waiting_Time" in plot_df:
+                plot_df["Wait_Smooth"] = plot_df["Average_Waiting_Time"].rolling(smooth).mean()
+                fig_w = px.line(
+                    plot_df,
+                    x="Episode",
+                    y=["Average_Waiting_Time", "Wait_Smooth"],
+                    title="Average wait during training",
+                    height=360,
+                )
+                st.plotly_chart(fig_w, width="stretch")
 
-        if has_scenario:
-            st.info("✅ Log có cột **Scenario** — Hiển thị màu theo kịch bản curriculum")
-            train_df["Scenario_label"] = train_df["Scenario"].map(SCENARIO_LABELS).fillna(train_df["Scenario"])
+            if "Scenario" in plot_df.columns:
+                st.subheader("Training scenario distribution")
+                counts = plot_df["Scenario"].value_counts().reset_index()
+                counts.columns = ["scenario", "episodes"]
+                st.plotly_chart(px.pie(counts, names="scenario", values="episodes"), width="stretch")
 
-        col_t1, col_t2 = st.columns(2)
+            with st.expander("Raw training log"):
+                st.dataframe(train_df, width="stretch")
 
-        with col_t1:
-            train_df["Reward_Smooth"] = train_df["Total_Reward"].rolling(window=window_size).mean()
-            if has_scenario:
-                fig_r = px.scatter(train_df, x="Episode", y="Total_Reward",
-                                   color="Scenario", color_discrete_map=SCENARIO_COLORS,
-                                   title="Reward theo Episode (màu = kịch bản)",
-                                   opacity=0.4, size_max=3)
-                fig_r.add_scatter(x=train_df["Episode"], y=train_df["Reward_Smooth"],
-                                  mode="lines", name=f"Trend ({window_size}ep)",
-                                  line=dict(color="white", width=2))
-            else:
-                fig_r = px.line(train_df, x="Episode", y="Total_Reward",
-                                title="Sự tiến bộ của Phần Thưởng (Reward)",
-                                color_discrete_sequence=["#00CC96"])
-                fig_r.add_scatter(x=train_df["Episode"], y=train_df["Reward_Smooth"],
-                                  mode="lines", name=f"Trend ({window_size}ep)",
-                                  line=dict(color="white"))
-            fig_r.update_layout(template="plotly_dark")
-            st.plotly_chart(fig_r, width="stretch")
-
-        with col_t2:
-            train_df["Wait_Smooth"] = train_df["Average_Waiting_Time"].rolling(window=window_size).mean()
-            fig_w = px.line(train_df, x="Episode", y="Average_Waiting_Time",
-                            title="Sự giảm dần của Thời Gian Chờ",
-                            labels={"Average_Waiting_Time": "Avg Wait (s)"},
-                            color_discrete_sequence=["#EF553B"])
-            fig_w.add_scatter(x=train_df["Episode"], y=train_df["Wait_Smooth"],
-                              mode="lines", name=f"Trend ({window_size}ep)",
-                              line=dict(color="white"))
-            fig_w.update_layout(template="plotly_dark")
-            st.plotly_chart(fig_w, width="stretch")
-
-        col_t3, col_t4 = st.columns(2)
-
-        with col_t3:
-            fig_l = px.line(train_df, x="Episode", y="Loss",
-                            title="Sự hội tụ của Mạng Nơ-ron (Loss)",
-                            labels={"Loss": "Huber Loss"},
-                            color_discrete_sequence=["#AB63FA"], log_y=True)
-            # Đánh dấu điểm chuyển Phase
-            for phase_ep, label in [(151, "Phase 2"), (351, "Phase 3")]:
-                if train_df["Episode"].max() >= phase_ep:
-                    fig_l.add_vline(x=phase_ep, line_dash="dash", line_color="yellow",
-                                    annotation_text=label, annotation_position="top right")
-            fig_l.update_layout(template="plotly_dark")
-            st.plotly_chart(fig_l, width="stretch")
-
-        with col_t4:
-            fig_e = px.line(train_df, x="Episode", y="Epsilon",
-                            title="Chiến lược Khám phá (Epsilon Decay + Warm Restart)",
-                            labels={"Epsilon": "Epsilon"},
-                            color_discrete_sequence=["#FFA15A"])
-            # Đánh dấu Warm Restart tại ep 351
-            if train_df["Episode"].max() >= 351:
-                fig_e.add_vline(x=351, line_dash="dash", line_color="#FFD700",
-                                annotation_text="Warm Restart", annotation_position="top right")
-            fig_e.update_layout(yaxis_range=[0, 1.1], template="plotly_dark")
-            st.plotly_chart(fig_e, width="stretch")
-
-        if has_scenario:
-            st.subheader("Phân Bố Kịch Bản Training")
-            sc_counts = train_df["Scenario"].value_counts().reset_index()
-            sc_counts.columns = ["Kịch bản", "Số episodes"]
-            fig_pie = px.pie(sc_counts, values="Số episodes", names="Kịch bản",
-                             color="Kịch bản", color_discrete_map=SCENARIO_COLORS,
-                             title="Tỷ lệ kịch bản đã học")
-            fig_pie.update_layout(template="plotly_dark")
-            st.plotly_chart(fig_pie, width="stretch")
-
+with tab_legacy:
+    legacy_df = load_csv(LEGACY_EVAL_LOG_PATH)
+    st.caption(
+        "`evaluate.py` is the older DQN-vs-Fixed30 view. "
+        "Use the Pareto tab for the current research result."
+    )
+    if legacy_df is None:
+        st.info(f"No legacy CSV found at `{LEGACY_EVAL_LOG_PATH}`.")
     else:
-        st.warning(f"Chưa có dữ liệu training tại: `{TRAIN_LOG_PATH}`")
-        st.info("Hãy chạy: `python trainer/trainer.py --sumo`")
-
-st.markdown("---")
-st.caption("🚀 Phát triển bằng Streamlit · Dueling DQN + Curriculum Learning · Nhóm 14")
+        st.dataframe(legacy_df, width="stretch")
