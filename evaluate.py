@@ -27,7 +27,10 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from agent.dqn_agent import DQNAgent
-from config import load_env, STATE_DIM, NUM_ACTIONS, MAX_STEPS, MODEL_SAVE_DIR, USE_DUELING, IN_LANES
+from config import (
+    load_env, STATE_DIM, NUM_ACTIONS, MAX_STEPS, MODEL_SAVE_DIR,
+    USE_DUELING, IN_LANES, MIN_GREEN_TIME,
+)
 import traci
 
 
@@ -76,6 +79,48 @@ class FixedTimeBaseline:
     def reset(self) -> None:
         self._decision_count = 0
         self._cur_phase = 0
+
+
+# --- Max-Pressure Baseline (đối thủ chính) ---
+
+class MaxPressureBaseline:
+    """
+    Max-pressure controller cho nút đơn 2 pha — đối thủ THROUGHPUT mạnh.
+
+    Dùng hàng đợi THÔ (raw halting) đọc thẳng từ traci, KHÔNG dùng state đã cap
+    (state cap ≤ 1.0 nên ở bão hòa 2 trục hòa nhau → mất khả năng quyết định).
+
+    Phải MẠNH (không chatter): tự enforce min-green + hysteresis δ — chỉ đổi pha
+    khi đã giữ ≥ min_green VÀ pressure phía đỏ vượt phía xanh ≥ δ (xe).
+    """
+    NS_EDGES = ("north_in", "south_in")
+    EW_EDGES = ("east_in", "west_in")
+
+    def __init__(self, num_actions=NUM_ACTIONS, min_green=MIN_GREEN_TIME,
+                 action_steps=10, delta=3.0):
+        self.num_actions = num_actions
+        self.min_green = min_green
+        self.action_steps = max(action_steps, 1)
+        self.delta = delta            # ngưỡng hysteresis (số xe)
+        self._cur_phase = 0           # 0 = NS_green, 1 = EW_green
+        self._dur = 0.0
+
+    def select_action(self, state=None, evaluate: bool = True) -> int:
+        ns = sum(traci.edge.getLastStepHaltingNumber(e) for e in self.NS_EDGES)
+        ew = sum(traci.edge.getLastStepHaltingNumber(e) for e in self.EW_EDGES)
+        self._dur += self.action_steps
+        if self._dur < self.min_green:        # chưa đủ min-green → giữ
+            return self._cur_phase
+        cur = ns if self._cur_phase == 0 else ew
+        oth = ew if self._cur_phase == 0 else ns
+        if oth - cur >= self.delta:           # phía đỏ vượt rõ → đổi
+            self._cur_phase = 1 - self._cur_phase
+            self._dur = 0.0
+        return self._cur_phase
+
+    def reset(self) -> None:
+        self._cur_phase = 0
+        self._dur = 0.0
 
 
 # --- Evaluation Runner (1 kịch bản) ---

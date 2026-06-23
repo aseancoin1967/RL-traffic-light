@@ -45,6 +45,15 @@ SUMO_SCENARIO_CONFIGS: dict = {
     "asym_ns": "sumo/config_asym_ns.sumocfg",  # Bắc-Nam nặng >> Đông-Tây nhẹ (adaptivity)
     "asym_ew": "sumo/config_asym_ew.sumocfg",  # Đông-Tây nặng >> Bắc-Nam nhẹ (mirror)
 }
+
+# Tự động đăng ký scenario sinh bởi tools/gen_scenarios.py (sumo/generated/*.sumocfg).
+# name = tên file (vd 'test_reversal', 'train_rand_00'). Không phải sửa tay dict này.
+import glob as _glob
+_GEN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sumo", "generated")
+for _cfg in sorted(_glob.glob(os.path.join(_GEN_DIR, "*.sumocfg"))):
+    _name = os.path.splitext(os.path.basename(_cfg))[0]
+    SUMO_SCENARIO_CONFIGS.setdefault(_name, "sumo/generated/" + os.path.basename(_cfg))
+
 DEFAULT_SCENARIO: str = "high"
 
 # Dict tổng hợp cho SUMO — trainer.py, run_baseline.py, test_demo.py dùng
@@ -126,6 +135,9 @@ REWARD_CONFIG: dict = {
     "W_SHAPE":    0.5,    # hệ số potential-based shaping
     "GAMMA":      0.99,   # discount cho shaping — khớp gamma của agent
     "FAIR_NORM":  200.0,  # ngưỡng max_wait → 1.0 (cao hơn 100 để 'đói' vẫn báo)
+    # Phạt đổi pha (lost-time). Mặc định 0.0 (không đổi hành vi cũ). Sweep qua biến
+    # môi trường: DQN_W_SWITCH=0.1 python trainer/trainer.py ...
+    "W_SWITCH":   float(os.environ.get("DQN_W_SWITCH", "0.0")),
 }
 
 

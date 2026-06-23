@@ -62,6 +62,7 @@ class TrafficEnv:
         max_steps: int = 3600,
         action_steps: int = ACTION_STEPS,
         yellow_duration: int = YELLOW_DURATION,
+        sumo_seed: int = None,
     ):
         """
         Khởi tạo môi trường.
@@ -72,11 +73,14 @@ class TrafficEnv:
             max_steps (int): Số bước tối đa cho mỗi episode.
             action_steps (int): Số bước SUMO chạy cho mỗi action.
             yellow_duration (int): Số bước SUMO chạy pha vàng khi chuyển phase.
+            sumo_seed (int, optional): Nếu set → SUMO dùng '--seed N' (tái lập, cho eval).
+                None → '--random true' (mỗi episode khác nhau, cho training).
         """
         self.use_gui = use_gui
         self.max_steps = max_steps
         self.action_steps = action_steps
         self.yellow_duration = yellow_duration
+        self.sumo_seed = sumo_seed
 
         # Lấy đường dẫn config SUMO theo scenario
         if scenario not in SUMO_SCENARIO_CONFIGS:
@@ -87,19 +91,8 @@ class TrafficEnv:
         self.scenario = scenario
         self.sumocfg = SUMO_SCENARIO_CONFIGS[scenario]
 
-        # Chọn binary
-        sumo_binary = "sumo-gui" if self.use_gui else "sumo"
-
         # Lệnh khởi động SUMO
-        self.sumo_cmd = [
-            sumo_binary,
-            "-c", self.sumocfg,
-            "--no-step-log", "true",
-            "--no-warnings", "true",
-            "--duration-log.disable", "true",
-            "--log", "nul" if os.name == 'nt' else "/dev/null", # Chặn hoàn toàn log của SUMO
-            "--waiting-time-memory", "1000",
-        ]
+        self.sumo_cmd = self._build_sumo_cmd()
 
         # Hằng số từ SUMO network
         self.tls_id = TLS_ID
@@ -126,7 +119,26 @@ class TrafficEnv:
         self.GLOBAL_MAX_QUEUE = 150.0   # xe tổng 4 edges
         self.GLOBAL_MAX_WAIT  = 2000.0  # giây tổng 4 edges
 
-    def reset(self, scenario: str = None) -> np.ndarray:
+    def _build_sumo_cmd(self) -> list:
+        """Dựng lệnh khởi động SUMO. sumo_seed=None → --random true (training);
+        sumo_seed=int → --seed N (eval tái lập)."""
+        sumo_binary = "sumo-gui" if self.use_gui else "sumo"
+        cmd = [
+            sumo_binary,
+            "-c", self.sumocfg,
+            "--no-step-log", "true",
+            "--no-warnings", "true",
+            "--duration-log.disable", "true",
+            "--log", "nul" if os.name == 'nt' else "/dev/null",  # Chặn hoàn toàn log của SUMO
+            "--waiting-time-memory", "1000",
+        ]
+        if self.sumo_seed is not None:
+            cmd += ["--seed", str(int(self.sumo_seed))]
+        else:
+            cmd += ["--random", "true"]  # mỗi episode sinh xe khác nhau
+        return cmd
+
+    def reset(self, scenario: str = None, sumo_seed: int = None) -> np.ndarray:
         """
         Khởi động lại SUMO, trả về trạng thái ban đầu.
 
@@ -141,17 +153,11 @@ class TrafficEnv:
         if scenario is not None and scenario in SUMO_SCENARIO_CONFIGS:
             self.scenario = scenario
             self.sumocfg = SUMO_SCENARIO_CONFIGS[scenario]
-            sumo_binary = "sumo-gui" if self.use_gui else "sumo"
-            self.sumo_cmd = [
-                sumo_binary,
-                "-c", self.sumocfg,
-                "--no-step-log", "true",
-                "--no-warnings", "true",
-                "--duration-log.disable", "true",
-                "--log", "nul" if os.name == 'nt' else "/dev/null",
-                "--waiting-time-memory", "1000",
-                "--random", "true",  # Bật random seed để mỗi episode sinh xe khác nhau
-            ]
+        # Eval tái lập: nếu truyền sumo_seed thì cố định seed cho episode này
+        if sumo_seed is not None:
+            self.sumo_seed = sumo_seed
+        # Luôn dựng lại lệnh để áp scenario/seed hiện tại (DRY qua _build_sumo_cmd)
+        self.sumo_cmd = self._build_sumo_cmd()
         # Đóng kết nối cũ nếu còn
         try:
             if traci.isLoaded():
@@ -252,13 +258,13 @@ class TrafficEnv:
         wait_norm_total  = total_wait  / self.GLOBAL_MAX_WAIT
 
         # --- Tính reward từ giá trị đã normalize (v3: lean, bounded) ---
-        # Min-green nay enforce bằng action masking (get_action_mask) nên reward
-        # không còn nhận current_phase_duration / is_switched.
+        # Min-green enforce bằng action masking; W_SWITCH (mặc định 0) phạt lost-time khi đổi pha.
         reward = calculate_reward(
             queue_norm=queue_norm_total,
             wait_norm=wait_norm_total,
             last_queue_norm=self.last_queue_norm,
             max_wait_time=max_wait,
+            is_switched=is_switched,
         )
         self.last_queue_norm = queue_norm_total
 
@@ -272,6 +278,11 @@ class TrafficEnv:
             'current_phase': self.current_phase,
             'scenario': self.scenario,
             'step_arrived': arrived_vehicles,
+            # --- Diagnostic (Phase 0): lost-time / switch / backlog ---
+            'is_switched': is_switched,
+            'phase_duration': self.current_phase_duration,
+            'yellow_time': self.yellow_duration if is_switched else 0,
+            'pending': len(traci.simulation.getPendingVehicles()),
         }
 
         done = self.step_cnt >= self.max_steps

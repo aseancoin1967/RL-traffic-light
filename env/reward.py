@@ -38,6 +38,7 @@ def calculate_reward(
     wait_norm: float,
     last_queue_norm: float,
     max_wait_time: float,
+    is_switched: bool = False,
 ) -> float:
     """
     Tính reward cho DQN điều khiển giao thông (lean, bounded).
@@ -58,6 +59,7 @@ def calculate_reward(
     W_SHAPE    = REWARD_CONFIG["W_SHAPE"]
     GAMMA      = REWARD_CONFIG["GAMMA"]
     FAIR_NORM  = REWARD_CONFIG["FAIR_NORM"]
+    W_SWITCH   = REWARD_CONFIG.get("W_SWITCH", 0.0)
 
     # --- Cap đầu vào để đảm bảo biên xác định (phòng env truyền > 1.0) ---
     queue_norm = min(queue_norm, 1.0)
@@ -76,7 +78,11 @@ def calculate_reward(
     #    F = γ·Φ(s') − Φ(s) = last_queue_norm − γ·queue_norm  (KHÔNG clip, policy-invariant)
     shaping = W_SHAPE * (last_queue_norm - GAMMA * queue_norm)
 
-    return base + shaping
+    # 4. Lost-time: phạt trực tiếp mỗi lần đổi pha (bounded, KHÔNG trộn vào shaping để
+    #    giữ policy-invariance của shaping). Mặc định W_SWITCH=0 ⇒ giữ nguyên hành vi cũ.
+    switch_penalty = W_SWITCH if is_switched else 0.0
+
+    return base + shaping - switch_penalty
 
 
 # --- Main: kiểm tra nhanh biên reward (không cần SUMO) ---

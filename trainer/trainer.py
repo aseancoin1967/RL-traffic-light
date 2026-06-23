@@ -44,8 +44,14 @@ PHASE_TRANSITIONS = {
 }
 
 
+# Nếu set (list scenario) → bỏ qua CURRICULUM, sample uniform từ pool (domain-randomization).
+TRAIN_POOL = None
+
+
 def get_scenario_for_episode(episode: int) -> str:
-    """Trả về kịch bản ngẫu nhiên phù hợp với phase hiện tại."""
+    """Trả về kịch bản ngẫu nhiên cho episode (theo CURRICULUM, hoặc TRAIN_POOL nếu bật)."""
+    if TRAIN_POOL:
+        return random.choice(TRAIN_POOL)
     for ep_from, ep_to, scenarios, weights in CURRICULUM:
         if ep_from <= episode <= ep_to:
             return random.choices(scenarios, weights=weights, k=1)[0]
@@ -388,12 +394,38 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Chay voi SUMO thuc (mac dinh)",
     )
+    parser.add_argument(
+        "--seed", type=int, default=42,
+        help="Seed huan luyen (agent + curriculum sampling). Doi seed de train nhieu lan.",
+    )
+    parser.add_argument(
+        "--tag", type=str, default="",
+        help="Nhan rieng cho lan train (vd 'w0.1_s1'): luu model/log vao thu muc con rieng "
+             "de sweep W_SWITCH/seed khong de len nhau.",
+    )
+    parser.add_argument(
+        "--train-pool", action="store_true",
+        help="Domain-randomization: sample uniform tu cac scenario 'train_*' "
+             "(sinh boi tools/gen_scenarios.py) thay vi CURRICULUM low/med/high.",
+    )
     return parser.parse_args()
 
 if __name__ == "__main__":
     args = parse_args()
-    
+
     os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
+
+    # Seed cho curriculum sampling (random.choices) — agent tu seed rieng ben duoi
+    random.seed(args.seed)
+
+    # Domain-randomization: bật train-pool nếu yêu cầu (cần đã chạy tools/gen_scenarios.py)
+    if args.train_pool:
+        from config import SUMO_SCENARIO_CONFIGS
+        TRAIN_POOL = sorted(k for k in SUMO_SCENARIO_CONFIGS if k.startswith("train_"))
+        if not TRAIN_POOL:
+            raise SystemExit("[train-pool] Khong tim thay scenario 'train_*'. "
+                             "Chay 'python tools/gen_scenarios.py' truoc.")
+        print(f">> TRAIN POOL ({len(TRAIN_POOL)} scenario): {TRAIN_POOL}")
 
     # 1. Khởi tạo môi trường
     env = load_env(use_sumo=args.sumo)
@@ -404,10 +436,20 @@ if __name__ == "__main__":
         num_actions=NUM_ACTIONS,
         use_dueling=USE_DUELING,
         log_dir=LOG_DIR,
+        seed=args.seed,
     )
 
     # 3. Khởi tạo Động cơ Huấn luyện (Trainer)
-    trainer = Trainer(env=env, agent=agent)
+    #    --tag → tách output (model/log) sang thư mục con riêng cho mỗi lần sweep.
+    train_config = None
+    if args.tag:
+        sub = os.path.join(MODEL_SAVE_DIR, args.tag)
+        os.makedirs(sub, exist_ok=True)
+        os.makedirs("outputs/logs", exist_ok=True)
+        train_config = dict(TRAIN_CONFIG)
+        train_config["best_model_path"] = os.path.join(sub, "dqn_best.pth")
+        train_config["log_file"] = os.path.join("outputs/logs", f"train_{args.tag}.csv")
+    trainer = Trainer(env=env, agent=agent, train_config=train_config)
 
     # 4. Chạy vòng lặp
     trainer.run_train(episodes=NUM_EPISODES)
