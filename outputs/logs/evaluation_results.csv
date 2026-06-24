@@ -1,0 +1,6 @@
+scenario,dqn_reward,dqn_wait,dqn_throughput,dqn_max_queue,baseline_reward,baseline_wait,baseline_throughput,baseline_max_queue,reward_improvement_pct,wait_reduction_pct
+low,-9.342,1.7,1001.2,9.4,-13.233,2.6,1096.4,11.4,29.4,37.0
+med,-20.725,3.8,1936.4,17.0,-31.175,6.6,2170.2,21.2,33.5,42.2
+high,-78.769,16.2,2871.2,45.4,-133.615,31.1,3211.0,61.2,41.0,48.1
+asym_ns,-27.937,5.9,1844.4,34.0,-61.425,14.2,1832.4,40.2,54.5,58.7
+asym_ew,-21.800,4.1,1745.6,22.2,-65.471,15.2,1825.6,44.4,66.7,72.9

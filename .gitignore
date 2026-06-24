@@ -11,11 +11,10 @@ filemd/
 
 # Outputs (generated during training)
 # Bỏ qua toàn bộ rác trong outputs (logs, plots, etc.)
-outputs/*
+
 
 # NHƯNG cho phép Git theo dõi thư mục models
-!outputs/models/
-outputs/models/*
+
 
 # GIỮ LẠI các file Model xịn nhất để người khác chạy được demo (demo.py)
 !outputs/models/dqn_final.pth
