@@ -1,0 +1,511 @@
+% ============================================================
+% BTL_AIT2004_2 — Nhóm 14 — Slide tổng hợp dự án
+% Theme: Madrid (Beamer)
+% Compile: pdflatex presentation.tex (2 lần)
+% ============================================================
+\documentclass[aspectratio=169, 11pt]{beamer}
+
+% --- Theme & Colors ---
+\usetheme{Madrid}
+\usecolortheme{default}
+\definecolor{MainBlue}{RGB}{0,83,156}
+\setbeamercolor{structure}{fg=MainBlue}
+\setbeamercolor{title}{fg=white, bg=MainBlue}
+\setbeamercolor{frametitle}{fg=white, bg=MainBlue}
+
+% --- Packages ---
+\usepackage[utf8]{inputenc}
+\usepackage[vietnamese]{babel}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+
+% --- Listings style ---
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{MainBlue}\bfseries,
+  commentstyle=\color{gray},
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!5},
+}
+
+% --- Title Info ---
+\title[BTL AIT2004]{Điều Khiển Đèn Giao Thông Thông Minh\\bằng Deep Reinforcement Learning}
+\subtitle{Bài Tập Lớn Môn Cơ Sở Trí Tuệ Nhân Tạo (AIT2004)}
+\author[Nhóm 14]{Nhóm 14}
+\institute[HUST]{Trường Đại học Bách Khoa Hà Nội}
+\date{\today}
+\logo{\includegraphics[height=0.8cm]{../outputs/plots/learning_curve.png}}
+
+% ============================================================
+\begin{document}
+
+% --- Slide 1: Title ---
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% --- Slide 2: Mục lục ---
+\begin{frame}{Nội dung trình bày}
+  \tableofcontents
+\end{frame}
+
+% ============================================================
+\section{Giới thiệu dự án}
+% ============================================================
+
+\begin{frame}{Bài toán đặt ra}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Vấn đề}: Đèn giao thông cố định (fixed-time) không thích ứng với lưu lượng xe thực tế
+        \item \textbf{Hậu quả}: Tắc nghẽn, thời gian chờ dài, lãng phí pha xanh
+        \item \textbf{Mục tiêu}: Xây dựng hệ thống AI tự động \textit{chọn pha đèn} tối ưu tại ngã tư
+        \item \textbf{Phương pháp}: Deep Reinforcement Learning (DQN)
+        \item \textbf{Công cụ mô phỏng}: SUMO (Simulation of Urban Mobility)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \centering
+      \begin{tikzpicture}[scale=0.7]
+        % Ngã tư đơn giản
+        \draw[thick, fill=gray!20] (-0.5,-3) rectangle (0.5,3);
+        \draw[thick, fill=gray!20] (-3,-0.5) rectangle (3,0.5);
+        % Đèn
+        \filldraw[red] (0,1.8) circle (0.15);
+        \filldraw[green] (0,-1.8) circle (0.15);
+        \filldraw[green] (1.8,0) circle (0.15);
+        \filldraw[red] (-1.8,0) circle (0.15);
+        % Labels
+        \node[above] at (0,3) {\scriptsize Bắc};
+        \node[below] at (0,-3) {\scriptsize Nam};
+        \node[right] at (3,0) {\scriptsize Đông};
+        \node[left] at (-3,0) {\scriptsize Tây};
+        \node at (0,-4) {\footnotesize Ngã tư mô phỏng};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================
+\section{Kiến trúc hệ thống}
+% ============================================================
+
+\begin{frame}{Kiến trúc tổng quan}
+  \begin{center}
+    \begin{tikzpicture}[
+      box/.style={draw, rounded corners, fill=MainBlue!10, minimum width=3cm, minimum height=1.2cm, align=center, font=\small},
+      arrow/.style={->, thick, >=stealth},
+      label/.style={font=\scriptsize, midway, above}
+    ]
+      % Nodes
+      \node[box, fill=orange!15] (sumo) at (0,0) {\textbf{SUMO}\\Simulator};
+      \node[box, fill=green!15] (env) at (5,0) {\textbf{TrafficEnv}\\(Gym API)};
+      \node[box, fill=blue!15] (agent) at (10,0) {\textbf{DQN Agent}\\(PyTorch)};
+
+      % Arrows
+      \draw[arrow] (sumo) -- node[label] {TraCI API} (env);
+      \draw[arrow, bend left=20] (env) -- node[label] {State (12-dim)} (agent);
+      \draw[arrow, bend left=20] (agent) -- node[label, below] {Action (pha đèn)} (env);
+
+      % Sub-labels
+      \node[font=\scriptsize, below=0.3cm] at (sumo.south) {map.net.xml\\routes.rou.xml};
+      \node[font=\scriptsize, below=0.3cm] at (env.south) {traffic\_env.py\\reward.py};
+      \node[font=\scriptsize, below=0.3cm] at (agent.south) {network.py\\dqn\_agent.py};
+    \end{tikzpicture}
+  \end{center}
+  \vspace{0.3cm}
+  \begin{itemize}
+    \item \textbf{SUMO}: Mô phỏng giao thông thực tế (nodes, edges, routes, TLS)
+    \item \textbf{TrafficEnv}: Giao tiếp SUMO $\leftrightarrow$ Python qua TraCI, chuẩn hóa state
+    \item \textbf{DQN Agent}: Mạng Dueling DQN chọn action tối ưu
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Cấu trúc thư mục dự án}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+      \begin{block}{Source Code}
+        \lstinputlisting[language={}, basicstyle=\ttfamily\tiny]{
+BTL_AIT2004_2/
+├── sumo/          % Mô phỏng SUMO
+├── env/           % Gym Environment
+│   ├── traffic_env.py
+│   └── reward.py
+├── agent/         % DQN Agent
+│   ├── dqn_agent.py
+│   ├── network.py
+│   └── memory.py
+├── trainer/       % Training loop
+├── config.py      % Cấu hình tập trung
+├── evaluate.py    % Đánh giá
+└── dashboard.py   % Demo web
+        }
+      \end{block}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \begin{block}{Phân công module}
+        \begin{tabular}{ll}
+          \toprule
+          \textbf{Module} & \textbf{Owner} \\
+          \midrule
+          \texttt{sumo/*} & Member 1 \\
+          \texttt{env/*} & Member 3 \\
+          \texttt{agent/*}, \texttt{train.py} & Member 2 \\
+          \texttt{evaluate.py} & Cả nhóm \\
+          \bottomrule
+        \end{tabular}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================
+\section{Môi trường SUMO}
+% ============================================================
+
+\begin{frame}{Thiết kế mạng đường \& kịch bản giao thông}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{block}{Mạng đường}
+        \begin{itemize}
+          \item Ngã tư 4 hướng (Bắc--Nam--Đông--Tây)
+          \item Mỗi hướng: 3 làn xe (rẽ phải, thẳng, rẽ trái)
+          \item 12 làn vào ngã tư tổng cộng
+          \item Đèn giao thông 4 pha: NS\_green $\to$ NS\_yellow $\to$ EW\_green $\to$ EW\_yellow
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \begin{block}{Kịch bản lưu lượng}
+        \begin{tabular}{lc}
+          \toprule
+          \textbf{Kịch bản} & \textbf{Xe/giờ/hướng} \\
+          \midrule
+          Low & 60 \\
+          Medium & 150 \\
+          High & 450 \\
+          Asym NS & NS nặng $\gg$ EW \\
+          Asym EW & EW nặng $\gg$ NS \\
+          \bottomrule
+        \end{tabular}
+        \vspace{0.3cm}
+        \small + 12 kịch bản ngẫu nhiên (train\_rand)\\
+        + 4 kịch bản dịch pha (train\_shift)\\
+        + 3 kịch bản test (burst, peak, reversal)
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================
+\section{Thiết kế State -- Action -- Reward}
+% ============================================================
+
+\begin{frame}{State Space (12 chiều)}
+  \begin{block}{Vector trạng thái $s_t \in \mathbb{R}^{12}$}
+    \begin{tabular}{clc}
+      \toprule
+      \textbf{Idx} & \textbf{Thành phần} & \textbf{Normalize} \\
+      \midrule
+      0--3 & Queue mỗi edge (4 hướng) & $q / 37.5$, cap $\leq 1$ \\
+      4--7 & Waiting time mỗi edge (4 hướng) & $w / 500$, cap $\leq 1$ \\
+      8--9 & One-hot phase (NS / EW) & $\{0, 1\}$ \\
+      10 & Thời gian duy trì pha hiện tại & $d / 60$, cap $\leq 1$ \\
+      11 & Max wait time (xe chờ lâu nhất) & $m / 100$, cap $\leq 1$ \\
+      \bottomrule
+    \end{tabular}
+  \end{block}
+
+  \vspace{0.3cm}
+  \begin{alertblock}{Global Normalization}
+    Sử dụng giới hạn vật lý cố định ($\text{MAX\_QUEUE} = 150$, $\text{MAX\_WAIT} = 2000$) thay vì min-max theo episode $\Rightarrow$ đảm bảo tính MDP: cùng trạng thái vật lý $\to$ cùng vector state bất kể kịch bản.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Action Space \& Min-Green Masking}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+      \begin{block}{Action Space}
+        \begin{itemize}
+          \item $a = 0$: Pha NS\_green (Bắc--Nam xanh)
+          \item $a = 1$: Pha EW\_green (Đông--Tây xanh)
+        \end{itemize}
+        \vspace{0.3cm}
+        Khi đổi pha: tự động chèn pha vàng (3 bước) trước khi chuyển.
+      \end{block}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \begin{block}{Action Masking (Min-Green)}
+        \begin{itemize}
+          \item \textbf{MIN\_GREEN\_TIME} $= 20$s
+          \item Nếu pha hiện tại chưa đủ 20s $\Rightarrow$ \textbf{mask} action đổi pha
+          \item Agent chỉ được chọn action giữ nguyên pha
+          \item Enforce trực tiếp trong \texttt{select\_action()} thay vì phạt trong reward
+        \end{itemize}
+        \vspace{0.2cm}
+        $\Rightarrow$ Tránh ``vách đứng'' trong reward landscape
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Hàm Reward (v3 — Lean \& Bounded)}
+  \begin{block}{Công thức}
+    \vspace{-0.3cm}
+    \begin{align*}
+      \text{reward} &= \underbrace{-(\text{congestion} + \text{fairness})}_{\text{base}} + \underbrace{W_{\text{shape}} \cdot (\tilde{q}_{t-1} - \gamma \cdot \tilde{q}_t)}_{\text{potential shaping}} - \underbrace{W_{\text{switch}} \cdot \mathbb{1}[\text{switched}]}_{\text{lost-time}} \\[6pt]
+      \text{congestion} &= W_q \cdot \tilde{q} + W_{q^2} \cdot \tilde{q}^2 + W_w \cdot \tilde{w} \\
+      \text{fairness} &= W_f \cdot \left(\min\!\left(\frac{m_{\max}}{200}, 1\right)\right)^2
+    \end{align*}
+  \end{block}
+
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+      \begin{exampleblock}{Trọng số mặc định}
+        \small
+        $W_q = 1.0$, $W_{q^2} = 0.25$, $W_w = 1.0$\\
+        $W_f = 0.5$, $W_{\text{shape}} = 0.5$, $\gamma = 0.99$
+      \end{exampleblock}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \begin{exampleblock}{Đặc điểm thiết kế}
+        \small
+        \begin{itemize}
+          \item Biên xác định: $r \in [-3.5, +0.5]$
+          \item Potential shaping đúng lý thuyết (Ng 1999)
+          \item Policy-invariant, không clip
+        \end{itemize}
+      \end{exampleblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================
+\section{Mô hình DQN}
+% ============================================================
+
+\begin{frame}{Kiến trúc Dueling DQN}
+  \begin{center}
+    \begin{tikzpicture}[
+      layer/.style={draw, rounded corners, minimum width=2.2cm, minimum height=0.8cm, align=center, font=\small},
+      arrow/.style={->, thick, >=stealth}
+    ]
+      % Input
+      \node[layer, fill=gray!15] (input) at (0,0) {State\\$s \in \mathbb{R}^{12}$};
+
+      % Shared
+      \node[layer, fill=MainBlue!15] (shared) at (0,-1.5) {Shared FC\\128, ReLU};
+
+      % Value stream
+      \node[layer, fill=green!15] (val1) at (-3,-3) {FC 64, ReLU};
+      \node[layer, fill=green!20] (val2) at (-3,-4.5) {$V(s) \in \mathbb{R}^1$};
+
+      % Advantage stream
+      \node[layer, fill=orange!15] (adv1) at (3,-3) {FC 64, ReLU};
+      \node[layer, fill=orange!20] (adv2) at (3,-4.5) {$A(s,a) \in \mathbb{R}^2$};
+
+      % Combine
+      \node[layer, fill=red!10] (combine) at (0,-6) {$Q(s,a) = V(s) + A(s,a) - \overline{A}$};
+
+      % Arrows
+      \draw[arrow] (input) -- (shared);
+      \draw[arrow] (shared) -| (val1);
+      \draw[arrow] (shared) -| (adv1);
+      \draw[arrow] (val1) -- (val2);
+      \draw[arrow] (adv1) -- (adv2);
+      \draw[arrow] (val2) |- (combine);
+      \draw[arrow] (adv2) |- (combine);
+    \end{tikzpicture}
+  \end{center}
+\end{frame}
+
+\begin{frame}{Các kỹ thuật nâng cao trong Agent}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Dueling DQN}
+        \begin{itemize}
+          \item Tách $V(s)$ và $A(s,a)$
+          \item Học giá trị state nhanh hơn
+          \item Phù hợp bài toán traffic (nhiều state có cùng optimal action)
+        \end{itemize}
+      \end{block}
+      \begin{block}{Experience Replay}
+        \begin{itemize}
+          \item Replay buffer lưu $(s, a, r, s', d)$
+          \item Phá vỡ correlation giữa các mẫu liên tiếp
+          \item Batch size = 64
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Target Network}
+        \begin{itemize}
+          \item Cập nhật soft-update mỗi bước
+          \item Ổn định quá trình training
+          \item $\tau$ nhỏ (slow update)
+        \end{itemize}
+      \end{block}
+      \begin{block}{$\varepsilon$-Greedy Exploration}
+        \begin{itemize}
+          \item $\varepsilon_{\text{start}} = 1.0 \to \varepsilon_{\min} = 0.01$
+          \item Decay rate $= 0.995$ mỗi episode
+          \item Kaiming (He) weight initialization
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ============================================================
+\section{Kết quả thực nghiệm}
+% ============================================================
+
+\begin{frame}{Quá trình Training (500 episodes)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../outputs/plots/learning_curve.png}
+        \caption{Learning Curve — Reward theo episode}
+      \end{figure}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../outputs/plots/epsilon_decay.png}
+        \caption{Epsilon Decay}
+      \end{figure}
+    \end{column}
+  \end{columns}
+  \vspace{0.2cm}
+  \begin{itemize}
+    \item Agent hội tụ dần sau $\sim$200 episodes
+    \item Reward ổn định, ít dao động ở cuối training
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{So sánh DQN vs Baseline (Fixed-Time)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../outputs/plots/dqn_vs_baseline.png}
+        \caption{DQN vs Baseline — Single scenario}
+      \end{figure}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../outputs/plots/comparison_bar.png}
+        \caption{So sánh bar chart}
+      \end{figure}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Đánh giá đa kịch bản \& Pareto}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../outputs/plots/dqn_vs_baseline_multi_scenario.png}
+        \caption{DQN vs Baseline — Multi-scenario}
+      \end{figure}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../outputs/plots/pareto_test_reversal.png}
+        \caption{Pareto Analysis — Test Reversal}
+      \end{figure}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Queue Over Time — High Traffic}
+  \begin{figure}
+    \centering
+    \includegraphics[width=0.7\textwidth]{../outputs/plots/queue_over_time_high.png}
+    \caption{Diễn biến hàng đợi theo thời gian — Kịch bản High Traffic (450 xe/giờ/hướng)}
+  \end{figure}
+  \begin{itemize}
+    \item DQN giữ queue ổn định, tránh tích tụ gridlock
+    \item Baseline fixed-time có xu hướng tăng queue theo thời gian
+  \end{itemize}
+\end{frame}
+
+% ============================================================
+\section{Tech Stack}
+% ============================================================
+
+\begin{frame}{Công nghệ sử dụng}
+  \begin{center}
+    \begin{tabular}{lll}
+      \toprule
+      \textbf{Công nghệ} & \textbf{Phiên bản} & \textbf{Vai trò} \\
+      \midrule
+      Python & 3.10+ & Ngôn ngữ chính \\
+      SUMO & 1.18+ & Mô phỏng giao thông \\
+      TraCI & $\geq$ 1.18 & API kết nối Python $\leftrightarrow$ SUMO \\
+      PyTorch & $\geq$ 2.0 & Framework Deep Learning \\
+      NumPy & $\geq$ 1.24 & Tính toán ma trận \\
+      Matplotlib / Seaborn & & Trực quan hóa kết quả \\
+      Streamlit & & Dashboard demo web \\
+      TensorBoard & & Theo dõi training \\
+      Git + GitHub & & Quản lý mã nguồn \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+\end{frame}
+
+% ============================================================
+\section{Kết luận}
+% ============================================================
+
+\begin{frame}{Kết luận \& Hướng phát triển}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Kết quả đạt được}
+        \begin{itemize}
+          \item[$\checkmark$] Xây dựng hoàn chỉnh pipeline DRL cho điều khiển đèn
+          \item[$\checkmark$] DQN Agent vượt trội so với Fixed-Time Baseline
+          \item[$\checkmark$] Đánh giá trên nhiều kịch bản (low, med, high, asymmetric)
+          \item[$\checkmark$] Reward function bounded, policy-invariant shaping
+          \item[$\checkmark$] Action masking cho min-green constraint
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Hướng phát triển}
+        \begin{itemize}
+          \item Mở rộng sang mạng đường nhiều ngã tư
+          \item Áp dụng Multi-Agent RL
+          \item Tích hợp dữ liệu giao thông thực tế
+          \item Thử nghiệm các thuật toán khác: PPO, A3C, SAC
+          \item Tối ưu cho real-time deployment
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% --- Slide cuối ---
+\begin{frame}{}
+  \centering
+  \Huge\textbf{Cảm ơn thầy/cô đã lắng nghe!}
+
+  \vspace{1cm}
+  \Large Nhóm 14 — AIT2004
+
+  \vspace{0.5cm}
+  \normalsize
+  \href{https://github.com/aseancoin1967/BTL_AIT2004_2}{github.com/aseancoin1967/BTL\_AIT2004\_2}
+\end{frame}
+
+\end{document}
